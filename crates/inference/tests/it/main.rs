@@ -342,9 +342,17 @@ fn a_graphics_card_is_accepted_at_the_persons_risk_only_where_its_memory_cannot_
 
 #[test]
 fn the_fine_detail_model_installs_in_8_bits_and_only_its_own_original_goes() {
-    use repixel_upscale_diffusion::{CONFIG_FILE, QUANTIZED_FILE, TRANSFORMER_FILE, VAE_FILE};
-    let Some(source) = cached("kandinsky-imagesr-2.0/kandinsky-imagesr-2.0-transformer.safetensors") else { return };
-    let room = repixel_inference::download_room(repixel_inference::Downloadable::Upscaler(UpscaleModel::FineDetail)).unwrap();
+    installs_in_8_bits_and_only_its_own_original_goes(repixel_core::FineDetailVersion::Full, repixel_upscale_diffusion::Version::Full);
+}
+
+#[test]
+fn the_light_fine_detail_model_installs_in_8_bits_and_only_its_own_original_goes() {
+    installs_in_8_bits_and_only_its_own_original_goes(repixel_core::FineDetailVersion::Light, repixel_upscale_diffusion::Version::Light);
+}
+
+fn installs_in_8_bits_and_only_its_own_original_goes(version: repixel_core::FineDetailVersion, files: repixel_upscale_diffusion::Version) {
+    let Some(source) = cached(&format!("kandinsky-imagesr-2.0/{}", files.transformer_file())) else { return };
+    let room = repixel_inference::download_room(repixel_inference::Downloadable::Upscaler(version.model())).unwrap();
     if let Some(refusal) = room.and_then(|r| r.refusal) {
         eprintln!("skipped: {refusal}");
         return;
@@ -357,18 +365,21 @@ fn the_fine_detail_model_installs_in_8_bits_and_only_its_own_original_goes() {
     let source = std::fs::canonicalize(source).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let inference = Inference::with_store(dir.path().join("connections.json")).unwrap();
-    // The publisher's files where a download puts them; the 7.9 GB transformer linked, not copied.
+    // The publisher's files where a download puts them; the transformer of several GB linked, not copied.
     let folder = dir.path().join("models").join(repixel_inference::WEIGHTS_FOLDER);
     std::fs::create_dir_all(&folder).unwrap();
-    let own = folder.join(TRANSFORMER_FILE);
+    let own = folder.join(files.transformer_file());
     std::fs::hard_link(&source, &own).unwrap();
-    for file in [CONFIG_FILE, VAE_FILE] {
+    for file in [files.config_file(), repixel_upscale_diffusion::VAE_FILE] {
         std::fs::copy(found.with_file_name(file), folder.join(file)).unwrap();
     }
     let installed = inference.install_fine_detail(&own).unwrap();
     assert!(installed.bound, "nothing else was chosen for the tool");
-    assert!(matches!(inference.fine_detail_status(), UpscaleStatus::Ready { .. }));
-    let q8 = folder.join(QUANTIZED_FILE);
+    for each in repixel_core::FineDetailVersion::ALL {
+        assert_eq!(matches!(inference.status(each.model()), UpscaleStatus::Ready { .. }), each == version, "only {version:?} runs: {each:?}");
+    }
+    assert_eq!(inference.fine_detail_version(), version, "the one installed is the one used");
+    let q8 = folder.join(files.quantized_file());
     assert!(std::fs::metadata(&q8).unwrap().len() < std::fs::metadata(&source).unwrap().len() * 3 / 5, "the 8-bit file is the one kept");
     assert!(!own.exists(), "RePixel's own copy of the original goes once converted");
     assert!(source.is_file(), "a file the person keeps elsewhere stays");

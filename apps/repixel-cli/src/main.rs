@@ -12,8 +12,8 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use repixel_core::{
-    Colorize, CropRatio, DEFAULT_COLOR_STRENGTH, DustRemoval, EnhanceSettings, ExportFormat, ExportSpec, FaceRestore, JobId, JobState, JpegQuality,
-    MAX_RATIO_SIDE, Orientation, PhotoInfo, PhotoVersion, Region, ScaleRequest, SourceDetail, Straighten, UpscaleModel,
+    Colorize, CropRatio, DEFAULT_COLOR_STRENGTH, DustRemoval, EnhanceSettings, ExportFormat, ExportSpec, FaceRestore, FineDetailVersion, JobId, JobState,
+    JpegQuality, MAX_RATIO_SIDE, Orientation, PhotoInfo, PhotoVersion, Region, ScaleRequest, SourceDetail, Straighten, UpscaleModel,
 };
 use repixel_engine::{COMMANDS, Command, DownloadModel, Engine, JobEntry, JobKind, Outcome, Services, UnreadCard};
 use repixel_inference::Inference;
@@ -91,17 +91,22 @@ enum Cmd {
         /// graphics card), art (drawings, anime, cartoons), text (screenshots and scans, 2× per pass; needs a
         /// graphics card) or fine-detail (a generative model that draws new detail at 1×, 2× or 4×; the slowest by
         /// far, about 40 s a 1024-px tile on an M4 and 45 s on an RTX 3070, longer on smaller cards; a Mac with 16 GB
-        /// of memory, or a Windows PC with 16 GB and a graphics card with 4 GB of its own: `models download fine-detail`).
+        /// of memory, or a Windows PC with 16 GB and a graphics card with 4 GB of its own: `models download fine-detail`;
+        /// a PC with 8 GB runs its light version: `models download fine-detail-light`).
         #[arg(long, value_enum, default_value_t = ModelArg::General)]
         model: ModelArg,
-        /// How much new detail fine-detail draws: 0 (closest to the picture; for text and faces) to 8. Other models
-        /// ignore it.
-        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(0..=8))]
-        creativity: u8,
+        /// How much new detail fine-detail draws: 0 (closest to the picture; for text and faces) to 8. Without it, 4 with
+        /// the full version and 6 with the light one. Other models ignore it.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..=8))]
+        creativity: Option<u8>,
         /// Which model photo runs: detailed (a transformer, the most detail; recommended) or faster (Real-ESRGAN
         /// x4plus, about twice as fast, softer; `models download photo-faster` fetches it).
         #[arg(long, value_enum, default_value_t = PhotoVersionArg::Detailed)]
         photo_version: PhotoVersionArg,
+        /// Which model fine-detail runs: full (the most detail) or light (half the size, for a PC with 8 GB of memory).
+        /// Without it, the one that is installed; the full one where both are.
+        #[arg(long, value_enum)]
+        fine_detail_version: Option<FineDetailVersionArg>,
         /// The picture's real detail: auto (shrink a picture that was enlarged before; fine-detail takes it as it
         /// is), full (as it is), or 2, 3, 4 (shrink by that much first).
         #[arg(long, default_value = "auto", value_parser = parse_detail)]
@@ -243,6 +248,10 @@ enum DownloadArg {
     /// converted to 4.2 GB kept; a Mac with Apple silicon and 16 GB of memory, or a Windows PC with 16 GB of memory and
     /// a graphics card with 4 GB of its own.
     FineDetail,
+    /// The fine-detail model's light version (Kandinsky ImageSR 2.0 Flash by Kandinsky Lab, MIT; its VAE Apache-2.0): about
+    /// 4.2 GB fetched, converted to 2.2 GB kept; a Mac with Apple silicon and 16 GB of memory, or a Windows PC with 8 GB of
+    /// memory and a graphics card with 4 GB of its own.
+    FineDetailLight,
 }
 
 impl From<DownloadArg> for DownloadModel {
@@ -258,6 +267,7 @@ impl From<DownloadArg> for DownloadModel {
             DownloadArg::Dust => DownloadModel::Dust,
             DownloadArg::Faces => DownloadModel::Faces,
             DownloadArg::FineDetail => DownloadModel::FineDetail,
+            DownloadArg::FineDetailLight => DownloadModel::FineDetailLight,
         }
     }
 }
@@ -324,6 +334,21 @@ impl From<PhotoVersionArg> for PhotoVersion {
         match v {
             PhotoVersionArg::Detailed => PhotoVersion::Detailed,
             PhotoVersionArg::Faster => PhotoVersion::Faster,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum FineDetailVersionArg {
+    Full,
+    Light,
+}
+
+impl From<FineDetailVersionArg> for FineDetailVersion {
+    fn from(v: FineDetailVersionArg) -> Self {
+        match v {
+            FineDetailVersionArg::Full => FineDetailVersion::Full,
+            FineDetailVersionArg::Light => FineDetailVersion::Light,
         }
     }
 }
@@ -429,6 +454,7 @@ fn main() -> ExitCode {
             model,
             creativity,
             photo_version,
+            fine_detail_version,
             detail,
             faces,
             face_strength,
@@ -460,7 +486,7 @@ fn main() -> ExitCode {
                     }
                 },
             };
-            let setup = vec![
+            let mut setup = vec![
                 Command::EnhanceSetScale { request },
                 Command::ModelsSetPhotoVersion { version: photo_version.into() },
                 Command::EnhanceSetModel { model: model.into() },
@@ -472,8 +498,9 @@ fn main() -> ExitCode {
                 Command::EnhanceSetDust { dust: dust.into() },
                 Command::EnhanceSetColorize { colorize: colorize.into() },
                 Command::EnhanceSetColorStrength { amount: color_strength },
-                Command::EnhanceSetCreativity { level: creativity },
             ];
+            setup.extend(creativity.map(|level| Command::EnhanceSetCreativity { level }));
+            setup.extend(fine_detail_version.map(|v| Command::ModelsSetFineDetailVersion { version: v.into() }));
             let crop = match (crop, crop_ratio) {
                 (_, Some(ratio)) => Some(Crop::Ratio(ratio)),
                 (Some(region), None) => Some(Crop::Region(region)),

@@ -10,8 +10,8 @@ use crate::jobs::{EnhanceTask, Runners, Task, Timing, Update, Work, Worker};
 use crate::services::{ProbedImage, Services};
 use crate::state::{ImageEntry, JobEntry, JobKind, ResultInfo, State};
 use repixel_core::{
-    Colorize, ComparisonMode, Dimensions, DustRemoval, EnhanceSettings, ExportSpec, FaceRestore, ImageId, JobId, JobState, Orientation, Region, ScaleRequest,
-    SourceDetail, Straighten, UpscaleModel,
+    Colorize, ComparisonMode, Dimensions, DustRemoval, EnhanceSettings, ExportSpec, FaceRestore, FineDetailVersion, ImageId, JobId, JobState, Orientation,
+    Region, ScaleRequest, SourceDetail, Straighten, UpscaleModel,
 };
 use repixel_image_io::DisplayImage;
 use std::collections::HashMap;
@@ -62,7 +62,8 @@ pub struct Engine {
 /// What the fine-detail model takes before anything is measured here, in seconds: a tile, sustained, and what the first
 /// tile after the app starts adds. On a Mac as a base Apple M4 takes them (docs/design/kandinsky-imagesr.md, steps 1
 /// and 2); on a PC as an RTX 3070 takes them, the model taking turns on its card: 44–47 s a tile, and 124 s for the
-/// first, loading included (docs/progress/2026-12-09-fine-detail-on-pcs.md).
+/// first, loading included (docs/progress/2026-12-09-fine-detail-on-pcs.md). The light version is given the same: on an
+/// Apple M5 Pro its tiles took a little less, and neither an M4 nor an RTX 3070 has been timed with it.
 const FINE_DETAIL_TILE_SECONDS: f32 = if cfg!(target_os = "macos") { 40.0 } else { 45.0 };
 const FINE_DETAIL_SETUP_SECONDS: f32 = if cfg!(target_os = "macos") { 60.0 } else { 80.0 };
 
@@ -76,8 +77,9 @@ impl Engine {
             dust: services.dust.clone(),
             colorize: services.colorize.clone(),
         });
+        let fine_detail_version = services.inference.as_ref().map(|i| i.fine_detail_version()).unwrap_or_default();
         Engine {
-            state: State::default(),
+            state: State { fine_detail_version, ..State::default() },
             services,
             events: Vec::new(),
             next_image: 1,
@@ -198,9 +200,23 @@ impl Engine {
         Ok(())
     }
 
-    /// The runner of the model `choice` runs now ("Photo" is its faster version when that is chosen).
+    /// The runner of the model `choice` runs now ("Photo" and "Fine detail" are the version chosen of each).
     fn runner(&self, choice: UpscaleModel) -> Option<&Arc<dyn repixel_enhancement::TileRunner>> {
-        self.services.upscalers.get(&choice.resolve(self.state.photo_version))
+        self.services.upscalers.get(&self.state.runs(choice))
+    }
+
+    fn set_fine_detail_version(&mut self, version: FineDetailVersion) {
+        if self.state.fine_detail_version != version {
+            self.state.fine_detail_version = version;
+            self.events.push(Event::ModelsChanged);
+        }
+    }
+
+    /// A version of Fine detail is installed to be used: once `model` is installed, "Fine detail" runs it.
+    fn run_what_was_installed(&mut self, model: UpscaleModel) {
+        if let Some(version) = FineDetailVersion::of(model) {
+            self.set_fine_detail_version(version);
+        }
     }
 
     /// The image `id` names, or the selected one.
@@ -262,7 +278,7 @@ impl Engine {
                 if level > repixel_core::MAX_CREATIVITY {
                     return Err(repixel_core::CoreError::InvalidCreativity(level).into());
                 }
-                Ok(self.change(|s| s.creativity = level))
+                Ok(self.change(|s| s.creativity = Some(level)))
             }
             Command::EnhanceEstimate => self.estimate(),
             Command::EnhanceSetDenoise { amount } => {
@@ -289,6 +305,10 @@ impl Engine {
                     self.state.photo_version = version;
                     self.events.push(Event::ModelsChanged);
                 }
+                Ok(Outcome::Done)
+            }
+            Command::ModelsSetFineDetailVersion { version } => {
+                self.set_fine_detail_version(version);
                 Ok(Outcome::Done)
             }
             Command::ModelsFolder => self.models_folder(),
@@ -550,7 +570,7 @@ impl Engine {
     fn estimate(&self) -> Result<Outcome, EngineError> {
         let image = self.state.selected_image().ok_or(EngineError::NoSelection)?;
         let settings = image.settings;
-        let model = settings.model.resolve(self.state.photo_version);
+        let model = self.state.runs(settings.model);
         let dust = self.dust_estimate(&settings, image.input())?;
         let colorize = settings.color_fraction().map(|_| ColorizeEstimate { seconds: self.color_expected() });
         if !settings.enlarges() {
@@ -612,7 +632,7 @@ impl Engine {
     fn expected(&self, model: UpscaleModel) -> Option<Timing> {
         match self.timings.get(&model) {
             Some(measured) => Some(Timing { setup: 0.0, tile: measured.tile }),
-            None => (model == UpscaleModel::FineDetail).then_some(Timing { setup: FINE_DETAIL_SETUP_SECONDS, tile: FINE_DETAIL_TILE_SECONDS }),
+            None => model.is_fine_detail().then_some(Timing { setup: FINE_DETAIL_SETUP_SECONDS, tile: FINE_DETAIL_TILE_SECONDS }),
         }
     }
 
@@ -631,13 +651,16 @@ impl Engine {
             None => repixel_inference::download_room(model.what()),
         }
         .map_err(not_ready)?;
-        let typical = (model == DownloadModel::FineDetail).then_some(Timing { setup: FINE_DETAIL_SETUP_SECONDS, tile: FINE_DETAIL_TILE_SECONDS });
+        let fine_detail = model.fine_detail_version();
+        let typical = fine_detail.map(|_| Timing { setup: FINE_DETAIL_SETUP_SECONDS, tile: FINE_DETAIL_TILE_SECONDS });
         let needs = room.map(|room| Needs {
             disk: room.disk,
             disk_free: room.disk_free,
             folder: room.folder,
             memory: room.memory,
             memory_here: room.memory_here,
+            short_of_memory: room.short_of_memory,
+            recommended: fine_detail.map(|v| v == repixel_inference::recommended_fine_detail()),
             card_memory: room.card_memory,
             card_memory_here: room.card_here.as_ref().and_then(|c| c.memory),
             unread_card: room.unread_card.map(|u| match u {
@@ -784,7 +807,7 @@ impl Engine {
         // The risk of an unread graphics card is the two large models', and is accepted (and remembered for this card)
         // before anything downloads; where there is nothing to accept it says why and nothing starts.
         if unread_card {
-            if !matches!(model, DownloadModel::FineDetail | DownloadModel::Dust) {
+            if !matches!(model, DownloadModel::FineDetail | DownloadModel::FineDetailLight | DownloadModel::Dust) {
                 return Err(EngineError::NotReady("accept_unread_card applies only to the fine-detail model and the dust and color model.".to_owned()));
             }
             inference.accept_unread_card().map_err(|e| EngineError::NotReady(e.to_string()))?;
@@ -852,6 +875,7 @@ impl Engine {
         // The file name only: errors and reports carry no paths.
         let installed = inference.install_upscaler(path).map_err(|e| EngineError::Install(format!("{}: {e}", file_name(path))))?;
         self.events.push(Event::ModelsChanged);
+        self.run_what_was_installed(installed.which);
         Ok(Outcome::Installed { which: installed.which, model: installed.model, bound: installed.bound })
     }
 
@@ -901,10 +925,10 @@ impl Engine {
         let limits = repixel_image_io::ImportLimits::default();
         let settings = image.settings;
         // The version that runs is fixed here, so a change of version while the job waits does not change it.
-        let model = settings.model.resolve(self.state.photo_version);
+        let model = self.state.runs(settings.model);
         let (path, request, detail) = (image.path.clone(), settings.scale, settings.detail);
         let (sharpen, denoise, repair) = (settings.sharpen_fraction(), settings.denoise_fraction(), settings.compression_fraction());
-        let creativity = settings.creativity_level();
+        let creativity = settings.creativity_level(model);
         let task = Task::Enhance(EnhanceTask {
             path,
             request,
@@ -1165,11 +1189,15 @@ impl Engine {
                 }
             }
             Update::Downloaded { model, bound, .. } => {
+                let installed = UpscaleModel::EVERY.into_iter().find(|m| DownloadModel::upscaler(*m).label() == job.name);
                 job.output = Some(model);
                 if !bound {
                     job.warnings = vec!["its tool keeps the model already chosen for it".to_owned()];
                 }
                 self.events.push(Event::ModelsChanged);
+                if let Some(installed) = installed {
+                    self.run_what_was_installed(installed);
+                }
             }
             Update::Undelivered { problem, .. } => job.problem = Some(problem),
             _ => {}
@@ -2028,6 +2056,55 @@ mod tests {
         assert_eq!(run(&mut e), "Detailed stand-in", "the detailed version by default");
         e.execute(Command::ModelsSetPhotoVersion { version: repixel_core::PhotoVersion::Faster }).unwrap();
         assert_eq!(run(&mut e), "Faster stand-in");
+    }
+
+    #[test]
+    fn fine_detail_runs_the_version_chosen_and_an_image_keeps_fine_detail_as_its_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = real_png(dir.path(), "x", 16, 12);
+        let named = |name: &str| Arc::new(Nearest { scale: 4, hold: false, ready: Ok(name.into()) });
+        let services = Services::standard(None)
+            .with_upscaler_for(UpscaleModel::FineDetail, named("Full stand-in"))
+            .with_upscaler_for(UpscaleModel::FineDetailLight, named("Light stand-in"));
+        let mut e = Engine::new(services);
+        e.execute(Command::FileOpen { paths: vec![path] }).unwrap();
+        e.execute(Command::EnhanceSetModel { model: UpscaleModel::FineDetailLight }).unwrap();
+        for (version, stand_in) in [(FineDetailVersion::Light, "Light stand-in"), (FineDetailVersion::Full, "Full stand-in")] {
+            e.execute(Command::ModelsSetFineDetailVersion { version }).unwrap();
+            assert!(
+                matches!(e.execute(Command::EnhanceEstimate), Ok(Outcome::Estimate { model, .. }) if model == version.model()),
+                "the estimate is of {version:?}"
+            );
+            let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+            assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+            let result = e.state().selected_image().and_then(|i| i.result.clone()).unwrap();
+            assert_eq!(result.model, stand_in);
+            assert!(result.creativity.is_some(), "either version's result says its detail was drawn");
+            assert_eq!(e.state().current().model, UpscaleModel::FineDetail);
+        }
+    }
+
+    #[test]
+    fn the_light_version_starts_at_more_new_detail_and_a_level_chosen_holds_for_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = Engine::new(
+            Services::standard(None)
+                .with_upscaler_for(UpscaleModel::FineDetail, Nearest::new(4))
+                .with_upscaler_for(UpscaleModel::FineDetailLight, Nearest::new(4)),
+        );
+        e.execute(Command::FileOpen { paths: vec![real_png(dir.path(), "x", 16, 12)] }).unwrap();
+        e.execute(Command::EnhanceSetModel { model: UpscaleModel::FineDetail }).unwrap();
+        let ran_at = |e: &mut Engine, version| {
+            e.execute(Command::ModelsSetFineDetailVersion { version }).unwrap();
+            let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+            assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+            e.state().selected_image().and_then(|i| i.result.as_ref()?.creativity).unwrap()
+        };
+        let (full, light) = (ran_at(&mut e, FineDetailVersion::Full), ran_at(&mut e, FineDetailVersion::Light));
+        assert!(light > full, "not chosen, each runs at its own: {full} and {light}");
+        assert_eq!(ran_at(&mut e, FineDetailVersion::Full), full, "back at its own");
+        e.execute(Command::EnhanceSetCreativity { level: 1 }).unwrap();
+        assert_eq!((ran_at(&mut e, FineDetailVersion::Full), ran_at(&mut e, FineDetailVersion::Light)), (1, 1), "chosen");
     }
 
     /// A stand-in face model: one face in the middle of any picture, restored as a white square.

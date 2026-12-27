@@ -17,7 +17,7 @@ Colorize uses the same model with the same work as one of its tiles. There it to
 loading included, with at most 3.7 GB of the card's memory for RePixel and 5.0 GB in use on the whole card (2026-12-25).
 A large scan has many tiles, so removing its dust can take hours on such a card; that is worked out, not measured.
 Fine detail is offered on Windows PCs with a graphics card with at least 4 GB of its own memory and at least 16 GB of
-memory ([below](#fine-detail-on-a-pc-2026-12-09-rtx-3070-8-gb), [4 GB](#fine-detail-on-a-4-gb-card-2026-12-11)). On
+memory, or 8 GB for its [light version](#fine-details-light-version-2026-12-26) ([below](#fine-detail-on-a-pc-2026-12-09-rtx-3070-8-gb), [4 GB](#fine-detail-on-a-4-gb-card-2026-12-11)). On
 Linux (a preview since 0.3.0) the window has run from source on one desktop, KDE on Wayland
 ([issue 7](https://github.com/juansebsol/re-pixel/issues/7)), and the packages are installed and their CLI run on
 GitHub's Ubuntu and Fedora machines, x86_64 and aarch64, which have no graphics card
@@ -170,6 +170,20 @@ Auto shrank the crop to its real detail and ran a small first pass; since 2026-1
 - **The strips cost no time here.** Tiles took as long as before.
 - **Tried on this one card only.** No real card with 4 GB has been tried. The simulated card still ran at the
   RTX 3070's speed, and cards with 4 GB are older and slower.
+
+## Fine detail's light version (2026-12-26)
+
+Fine detail has a light version since 2026-12-26 ([progress](progress/2026-12-26-fine-detail-light.md)): Kandinsky ImageSR 2.0
+Flash, with 2.03 billion parameters instead of 3.96. RePixel offers it on Windows PCs with at least 8 GB of memory; the graphics
+card needs 4 GB of its own, as for the full version.
+
+- **On a PC, the memory it saves is the PC's own.** While the VAE works, the transformer waits in the PC's memory: 2.2 GB instead
+  of 4.2 GB. The graphics card holds one block at a time in either version.
+- **Measured on an Apple M5 Pro** (peak memory of the whole process, GB of 10⁹ bytes): 6.9 GB, against 8.9 GB for the full version.
+  A tile's transformer step took 9.5–10.7 s, against 11.2–13.6 s.
+- **A Mac still needs 16 GB of memory for it:** the graphics card shares the memory, and 6.9 GB is too much for a Mac with 8 GB.
+- **Not measured:** any Windows PC, and so any PC with 8 GB of memory. The 8 GB is worked out from the full version, whose process
+  held at most 5.1 GB of the PC's memory on the RTX 3070 above, less the 2 GB saved.
 
 ## Faces (2026-11-25, Apple M4, `GFPGANv1.4`, float32)
 

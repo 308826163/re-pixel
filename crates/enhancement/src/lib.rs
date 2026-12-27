@@ -389,12 +389,12 @@ impl TileRunner for ModelTiles {
 
     /// The fine-detail model draws detail of its own: it takes a picture as it is unless a shrink is asked for.
     fn shrinks_to_real_detail(&self) -> bool {
-        self.model != UpscaleModel::FineDetail
+        !self.model.is_fine_detail()
     }
 
     /// The fine-detail model does, up to tens of levels on a plain, blurred background.
     fn tints_tiles(&self) -> bool {
-        self.model == UpscaleModel::FineDetail
+        self.model.is_fine_detail()
     }
 
     fn start(&self, rgb: Vec<u8>, w: u32, h: u32) -> Result<Box<dyn RunningTile>, String> {
