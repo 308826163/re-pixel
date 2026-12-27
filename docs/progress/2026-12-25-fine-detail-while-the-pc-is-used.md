@@ -55,9 +55,30 @@ On an M5 Pro, with the shaders (WGSL) and the route that Windows uses.
 The pictures are 54.7 dB or more from the ones before. Two runs of the old code are 55.6 to 56.1 dB apart, because Burn
 chooses its kernels by timing them.
 
+## The light version (2026-12-27)
+
+Fine detail's [light version](2026-12-26-fine-detail-light.md) was built apart from this change. It now does the same: its layers, and the
+one between its blocks, go over 1024 tokens at a time. Its attention is left as it is, because it already
+works on 256 tokens at a time.
+
+On an M5 Pro on mains power, with the shaders that Windows uses, after the first tile:
+
+| | Longest time the transformer keeps the card without a pause | A tile |
+|---|---|---|
+| Light, without the pieces | 0.39 s | 30.7 s |
+| Light, in pieces | 0.11 s | 30.1 s |
+| Full, in pieces | 0.20 s | 43.0 s |
+
+In the first tile, where the shaders are still being built, the longest wait was 6.0 s without the pieces and 1.2 s with them (full
+version: 1.8 s). How much of that is the card's own work was not measured.
+
+The pictures stay as close to the publisher's own tiles as before. With these shaders the light version is 43.3–48.1 dB from them. The
+full one is 39.7–43.4 dB. Its lowest tile is just under the 40 dB that the test asks of a PC, and it is without this change too (39.6 dB);
+an RTX 3070 measured 40.7 dB there.
+
 ## Tests
 
-- A tile drawn in pieces is the same, up to rounding, as one drawn whole, in both networks.
+- A tile drawn in pieces is the same, up to rounding, as one drawn whole, in both networks and in Fine detail's light version.
 - A card lost in good order, in a process of its own, ends the tile and asks for a restart. It does not guard the endless
   wait, which only a driver that never answers causes; that was tried with a changed copy of wgpu.
 
