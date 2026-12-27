@@ -1641,7 +1641,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
             let name = if connection == model { model.clone() } else { format!("{model} \u{b7} {connection}") };
             (name, None)
         }
-        Availability::Unavailable { reason } => (tr.t("No model available"), Some(reason.clone())),
+        Availability::Unavailable { reason } => (tr.t("No model available"), Some(tr.t(reason))),
     };
     // Each model: whether it is installed, its download's size, and its latest download job.
     let latest_download =

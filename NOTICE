@@ -12,9 +12,15 @@ RePixel is built with the Craft libraries (storytold/craft-libs, storytold/craft
 storytold/egui and storytold/winit forks), each MIT OR Apache-2.0, and other Rust crates under their own
 licences.
 
+Interface translations, when embedded at build time from storytold/craft-i18n (`locales/<code>/common.tsv` and
+`locales/<code>/repixel.tsv`, at the commit in `craft-i18n.rev`, set through `CRAFT_I18N_DIR`) — MIT OR
+Apache-2.0, Copyright (c) 2026 ArtCraft Team and the craft-i18n contributors; the licence texts are the same as
+LICENSE-MIT and LICENSE-APACHE. Per-language credits and provenance:
+https://github.com/storytold/craft-i18n/blob/main/ATTRIBUTION.md
+
 This repository bundles no third-party fonts, icons or model weights. Its third-party images are the sample
-pictures below and the README's screenshots, which show one of them (ATTRIBUTION.md). Release packages will
-list here every font, icon and translation catalog they embed, with its licence file.
+pictures below and the README's screenshots, which show one of them (ATTRIBUTION.md). Release packages list here
+every font, icon and translation catalog they embed, with its licence file.
 
 Sample pictures. samples/sample-original.jpg and samples/sample-compressed.jpg are made from "Bonanni
 portrait" by Jorge Jaramillo (https://commons.wikimedia.org/wiki/File:Bonanni_portrait.jpg), licensed under

@@ -18,14 +18,12 @@ use craft::ui::runtime::env::Env;
 pub(crate) struct Menus {
     /// The app's model, with this frame's enabled and checked states.
     model: Tracked<MenuBar>,
+    /// The translator for the labels the platform layouts write themselves (About, Settings…, Hide, Quit, …).
+    tr: Tr,
     /// The model laid out for the in-window bar: the platform and model revision it was laid out for, and the bar.
     shown: Option<(Target, craft::ui::contract::Revision, Tracked<MenuBar>)>,
     /// The system menu bar, on macOS when AppKit took it.
     native: Option<NativeMenu>,
-}
-
-fn options() -> LayoutOptions<'static> {
-    LayoutOptions::new("RePixel")
 }
 
 impl Menus {
@@ -33,14 +31,16 @@ impl Menus {
     /// does, tests do not). Call with the runtime installed.
     pub(crate) fn new(ctx: &Context, tr: &Tr, system: bool) -> Self {
         let model = Tracked::new(model(ctx, tr));
+        let label = |english: &'static str| tr.t(english);
+        let options = LayoutOptions::new("RePixel").label(&label);
         #[cfg(target_os = "macos")]
-        let native = if system { craft::menu::mac::install(ctx, &craft::menu::mac_layout(&model, &options()).bar) } else { None };
+        let native = if system { craft::menu::mac::install(ctx, &craft::menu::mac_layout(&model, &options).bar) } else { None };
         #[cfg(not(target_os = "macos"))]
         let native = {
             let _ = system;
             None
         };
-        Menus { model, shown: None, native }
+        Menus { model, tr: tr.clone(), shown: None, native }
     }
 
     /// Whether the window shows the in-window bar: where the menus are not in a system menu bar. The framework draws
@@ -59,7 +59,9 @@ impl Menus {
         native.set_gate(Gate::default().modal(modal).text_editing(ctx.egui_wants_keyboard_input()));
         let clicks = native.take_clicks(ctx);
         let model = &self.model;
-        let _clashes = native.sync_with(model, || craft::menu::mac_layout(model, &options()));
+        let label = |english: &'static str| self.tr.t(english);
+        let options = LayoutOptions::new("RePixel").label(&label);
+        let _clashes = native.sync_with(model, || craft::menu::mac_layout(model, &options));
         clicks
     }
 
@@ -69,7 +71,9 @@ impl Menus {
         let target = shell_target(ui);
         let revision = self.model.revision();
         if self.shown.as_ref().is_none_or(|(t, r, _)| *t != target || *r != revision) {
-            let laid_out = Tracked::new(craft::menu::layout(&self.model, target, &options()).bar);
+            let label = |english: &'static str| self.tr.t(english);
+            let options = LayoutOptions::new("RePixel").label(&label);
+            let laid_out = Tracked::new(craft::menu::layout(&self.model, target, &options).bar);
             self.shown = Some((target, revision, laid_out));
         }
         let Some((_, _, shown)) = &self.shown else { return };
@@ -154,7 +158,7 @@ mod tests {
         let model = model(&ctx, &Tr::english());
         eprintln!("model: {:?}", titles(&model));
         for target in [Target::Windows, Target::Linux, Target::Mac] {
-            let laid = craft::menu::layout(&model, target, &options()).bar;
+            let laid = craft::menu::layout(&model, target, &LayoutOptions::new("RePixel")).bar;
             eprintln!("{target:?}: {:?}", titles(&laid));
         }
         assert!(titles(&model).iter().any(|t| t == "File"));

@@ -10,7 +10,7 @@ the pin, not yet added), **future** (later phases or optional), **unavailable** 
 |---|---|---|---|---|---|---|
 | `craft` | craft-libs (`crates/craft`, branch `next`) | MIT OR Apache-2.0 | `ui-app` | Framework facade: shell, components, runtime, theme, i18n, host | direct (ui-egui), xtask | **in use** |
 | `craft-ui` and `craft-ui-*` | craft-libs (`next`) | MIT OR Apache-2.0 | via facade | Window shell, widgets, panels | transitive | **in use** |
-| `craft-i18n` | craft-libs | MIT OR Apache-2.0 | via facade | Interface text (English as key) | transitive (`craft::i18n`) | **in use** (English only until `repixel.tsv` exists in craft-i18n) |
+| `craft-i18n` | craft-libs | MIT OR Apache-2.0 | via facade | Interface text (English as key) | transitive (`craft::i18n`) | **in use** (catalogs embedded when `CRAFT_I18N_DIR` is set; `zh-hans` catalog in storytold/craft-i18n#1078, pin to follow) |
 | `craft-theme`, `craft-behavior`, `craft-host` | craft-libs | MIT OR Apache-2.0 | always on in facade | Tokens, behaviour cores, host services | transitive | **in use** |
 | `craft-xtask` | craft-libs (`crates/xtask`) | MIT OR Apache-2.0 | — | Gate step runner | direct (xtask) | **in use** |
 | `craft-ai-client` | craft-ai-integrations (`crates/app/ai-client`) | MIT OR Apache-2.0 | default (no engine features: RePixel registers its own runner through `register_engines`) | Shared AI client: role resolution, the shared tool desk (model install), jobs, consent | direct (inference) | **in use** |

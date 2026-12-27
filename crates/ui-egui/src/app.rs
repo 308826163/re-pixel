@@ -264,7 +264,7 @@ impl RePixelApp {
         let service = Arc::new(service);
         let jobs: Arc<dyn Jobs> = Arc::new(ThreadJobs);
         let info = AppInfo { id: APP_ID, name: "RePixel", version: env!("CARGO_PKG_VERSION") };
-        let host = Arc::new(Host::builder(info).files(service.clone()).jobs(jobs.clone()).build());
+        let host = Arc::new(Host::builder(info).i18n(self.tr.i18n()).lang(self.tr.lang()).files(service.clone()).jobs(jobs.clone()).build());
         {
             // The engine's background jobs repaint the window when they have news.
             let ctx = ctx.clone();
@@ -559,7 +559,7 @@ impl RePixelApp {
     /// Why Enhance cannot run for the selected image, when it cannot.
     pub(crate) fn run_refusal(&self) -> Option<String> {
         if let Availability::Unavailable { reason } = self.needed() {
-            return Some(reason.clone());
+            return Some(self.tr.t(reason));
         }
         self.unavailable(&Command::EnhanceRunSelection { save: None })
     }
@@ -802,7 +802,12 @@ impl RePixelApp {
             if !page.is_empty() {
                 state.selected = page.to_owned();
             }
-            self.prefs_window = Some(PrefsWindow { document: document.custom(custom), state, folder });
+            // The document translates its page titles, setting labels, help texts and choices into the host's language.
+            let mut document = document.custom(custom);
+            if let Some(host) = &self.host {
+                document.relabel(host);
+            }
+            self.prefs_window = Some(PrefsWindow { document, state, folder });
         }
     }
 
@@ -1077,9 +1082,9 @@ impl RePixelApp {
                 for file in &window.files {
                     ui.add_space(ui.spacing().item_spacing.y);
                     let _ = Text::new(file.file.clone()).role(TypeRole::BodyStrong).show(ui);
-                    let _ = Text::new(format!("{} \u{b7} {} \u{b7} {}", file.licence, size_text(file.bytes), file.host)).shade(Shade::Muted).show(ui);
+                    let _ = Text::new(format!("{} \u{b7} {} \u{b7} {}", tr.t(&file.licence), size_text(file.bytes), file.host)).shade(Shade::Muted).show(ui);
                     if let Some(note) = &file.note {
-                        let _ = Text::new(note.clone()).shade(Shade::Muted).show(ui);
+                        let _ = Text::new(tr.t(note)).shade(Shade::Muted).show(ui);
                     }
                     if let Some(url) = &file.url {
                         let _ = Text::new(url.clone()).shade(Shade::Faint).show(ui);
@@ -1138,6 +1143,41 @@ impl RePixelApp {
             self.about_open = false;
         }
     }
+}
+
+/// The English labels of the commands whose buttons and tooltips read the command's title: the id the command set
+/// derives, and the label it registers. The frame gives each the interface language's wording as its title, so a
+/// button bound to a command (Open Images…, Stop Enhancing, Fit on Screen) shows it too.
+const COMMAND_LABELS: &[(&str, &str)] = &[
+    ("file.open_images", "Open Images…"),
+    ("file.open_folder", "Open Folder…"),
+    ("file.remove_image", "Remove from Queue"),
+    ("file.quit", "Quit"),
+    ("app.preferences", "Preferences…"),
+    ("app.about", "About RePixel"),
+    ("compare.original", "Original"),
+    ("compare.enhanced", "Enhanced"),
+    ("compare.split", "Split"),
+    ("compare.side_by_side", "Side by Side"),
+    ("panels.enhancement", "Enhancement"),
+    ("panels.queue", "Queue"),
+    ("panels.reset", "Reset Panels"),
+    ("enhance.run", "Enhance"),
+    ("enhance.run_all", "Enhance All"),
+    ("enhance.cancel", "Stop Enhancing"),
+    ("enhance.cancel_all", "Stop All"),
+    ("enhance.choose_export_folder", "Choose Export Folder…"),
+    ("enhance.export", "Export…"),
+    ("enhance.install_model", "Install Model…"),
+    ("canvasView.zoom_in", "Zoom In"),
+    ("canvasView.zoom_out", "Zoom Out"),
+    ("canvasView.fit_on_screen", "Fit on Screen"),
+    ("canvasView.actual_pixels", "100%"),
+];
+
+/// The translated title of `command`, when its English label is one of [`COMMAND_LABELS`].
+fn command_title(tr: &Tr, command: &CommandRef) -> Option<String> {
+    COMMAND_LABELS.iter().find(|(id, _)| *id == command.id.as_str()).map(|(_, english)| tr.t(english))
 }
 
 /// Memory as it is sold, in whole gigabytes to the nearest: Windows shows a 16 GB PC a little less.
@@ -1315,10 +1355,11 @@ fn model_details(ui: &mut Ui, tr: &Tr, facts: &repixel_engine::ModelFacts, files
         1_000_000.. => tr.t("About {} million").replace("{}", &format!("{:.1}", n as f64 / 1e6)),
         _ => tr.t("About {} thousand").replace("{}", &format!("{:.0}", n as f64 / 1e3)),
     };
-    let mut licences: Vec<&str> = Vec::new();
+    let mut licences: Vec<String> = Vec::new();
     for file in files {
-        if !licences.contains(&file.licence.as_str()) {
-            licences.push(&file.licence);
+        let licence = tr.t(&file.licence);
+        if !licences.contains(&licence) {
+            licences.push(licence);
         }
     }
     let _ = FieldGroup::new(tr.t("Model details")).show(ui, |ui, _| {
@@ -1397,13 +1438,24 @@ impl HasDisplayHandle for NoParent {
 impl ShellApp for RePixelApp {
     fn frame_input(&mut self) -> FrameInput {
         let states = self.command_states();
+        let tr = self.tr.clone();
         self.command_states.edit(|all| {
             for (command, enabled, checked) in &states {
                 let mut state = CommandState::new().enabled(*enabled);
                 if let Some(checked) = checked {
                     state = state.checked(*checked);
                 }
+                if let Some(title) = command_title(&tr, command) {
+                    state = state.title(title);
+                }
                 all.set(command.clone(), state);
+            }
+            // Commands without an app state of their own (file pickers, view commands, app commands) keep the
+            // command's own enabled state and only get their translated title.
+            for &(id, english) in COMMAND_LABELS {
+                if !states.iter().any(|(command, ..)| command.id == id) {
+                    all.set(CommandRef::new(id), CommandState::new().title(tr.t(english)));
+                }
             }
         });
         let input = FrameInput::new(self.env.clone()).commands(CommandInput::new().states(&self.command_states));
@@ -1458,7 +1510,7 @@ impl ShellApp for RePixelApp {
 /// desktop binary installs what this build has. `open` are files or folders to open at start (the command line),
 /// opened as drops are: each on its own, folders as folders.
 pub fn run(services: Services, open: Vec<PathBuf>) -> Result<(), String> {
-    let tr = Tr::english();
+    let tr = Tr::system();
     let (settings, report) = SettingsStore::<Prefs>::open(Location::Auto);
     if report.has_problems() {
         log::warn!("the settings file had problems and was partly reset; see the backup next to it");
