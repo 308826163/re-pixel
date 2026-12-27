@@ -442,7 +442,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         id: "enhance.set_model",
-        summary: "Choose the model: general (small, fast, for slightly soft photos), photo, web_photo (recompressed web photos), art, text, or fine_detail (draws new detail; slow, a Mac with 16 GB or a Windows PC with 16 GB and a 4 GB graphics card)",
+        summary: "Choose the model: general (small, fast, for slightly soft photos), photo, web_photo (recompressed web photos), art, text, or fine_detail (draws new detail; slow, a Mac with 16 GB, or a Windows PC with a 4 GB graphics card and 16 GB, or 8 GB for its light version)",
         kind: CommandKind::Change,
         args: Some(r#"{"model": "general" | "photo" | "web_photo" | "art" | "text" | "fine_detail"}"#),
         needs_selection: false,

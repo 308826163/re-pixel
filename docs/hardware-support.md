@@ -17,7 +17,7 @@ Colorize uses the same model with the same work as one of its tiles. There it to
 loading included, with at most 3.7 GB of the card's memory for RePixel and 5.0 GB in use on the whole card (2026-12-25).
 A large scan has many tiles, so removing its dust can take hours on such a card; that is worked out, not measured.
 Fine detail is offered on Windows PCs with a graphics card with at least 4 GB of its own memory and at least 16 GB of
-memory ([below](#fine-detail-on-a-pc-2026-12-09-rtx-3070-8-gb), [4 GB](#fine-detail-on-a-4-gb-card-2026-12-11)). On
+memory, or 8 GB for its [light version](#fine-details-light-version-2026-12-26) ([below](#fine-detail-on-a-pc-2026-12-09-rtx-3070-8-gb), [4 GB](#fine-detail-on-a-4-gb-card-2026-12-11)). On
 Linux (a preview since 0.3.0) the window has run from source on one desktop, KDE on Wayland
 ([issue 7](https://github.com/juansebsol/re-pixel/issues/7)), and the packages are installed and their CLI run on
 GitHub's Ubuntu and Fedora machines, x86_64 and aarch64, which have no graphics card
