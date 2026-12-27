@@ -709,10 +709,14 @@ fn the_fine_detail_model_says_what_it_is_and_its_download_shows_what_it_needs_fi
         // A PC: its graphics card's own memory and the PC's.
         assert!(row("Graphics card", "Needs 4 GB of its own"), "the card it needs: {shown:?}");
     }
-    assert!(row("Memory", "Needs 16 GB"), "the memory it needs: {shown:?}");
+    // The version for this computer is the one shown first: the light one on a PC with too little memory for the full one.
+    let light = repixel_inference::recommended_fine_detail() == repixel_core::FineDetailVersion::Light;
+    let (memory, name, size) =
+        if light { ("Needs 8 GB", "Kandinsky ImageSR 2.0 Flash", "About 2 billion") } else { ("Needs 16 GB", "Kandinsky ImageSR 2.0", "About 4 billion") };
+    assert!(row("Memory", memory), "the memory it needs: {shown:?}");
     // The model is named under the title; what it is waits on its own tab.
-    assert!(shown.iter().any(|t| t == "Kandinsky ImageSR 2.0"), "the model's name: {shown:?}");
-    assert!(!shown.iter().any(|t| t == "About 4 billion"), "its details are on their own tab: {shown:?}");
+    assert!(shown.iter().any(|t| t == name), "the model's name: {shown:?}");
+    assert!(!shown.iter().any(|t| t == size), "its details are on their own tab: {shown:?}");
     let measured_on = if cfg!(target_os = "macos") { "on an Apple M4" } else { "on an RTX 3070" };
     assert!(shown.iter().any(|t| t.contains(measured_on)), "how long it takes: {shown:?}");
     assert!(!shown.iter().any(|t| t == "I accept these terms for my own use"), "its terms need no acceptance: {shown:?}");
@@ -720,11 +724,11 @@ fn the_fine_detail_model_says_what_it_is_and_its_download_shows_what_it_needs_fi
     let details = fixture.by_label("Model details").expect("the window has a Model details tab");
     fixture.click(&details).settle();
     let shown = texts(&fixture);
-    assert!(shown.iter().any(|t| t == "About 4 billion") && shown.iter().any(|t| t == "8-bit weights"), "the model's size and precision: {shown:?}");
+    assert!(shown.iter().any(|t| t == size) && shown.iter().any(|t| t == "8-bit weights"), "the model's size and precision: {shown:?}");
     assert!(!shown.iter().any(disk), "the overview gives way to the details: {shown:?}");
     let cancel = fixture.by_label("Cancel").expect("the window can be cancelled");
     fixture.click(&cancel).settle();
-    assert!(!texts(&fixture).iter().any(|t| t == "Kandinsky ImageSR 2.0"), "cancelled, the window is gone");
+    assert!(!texts(&fixture).iter().any(|t| t == name), "cancelled, the window is gone");
     assert!(app.borrow().as_ref().is_some_and(|a| a.engine().state().jobs.is_empty()), "and nothing was downloaded");
 }
 
@@ -757,6 +761,56 @@ fn fine_detail_sets_its_new_detail_by_keyboard_shows_its_time_first_and_says_its
         shown.iter().any(|t| t.starts_with("Detail drawn by a generative model") && t.contains(&format!("{} of 8", level(&app)))),
         "the result says its detail was drawn, and at what level: {shown:?}"
     );
+}
+
+/// With both versions of Fine detail installed, its window changes which one runs, and the choice is kept for later
+/// sessions; nothing is downloaded.
+#[test]
+fn fine_detail_changes_to_its_other_version_in_its_window_and_keeps_it() {
+    use repixel_core::{FineDetailVersion, UpscaleModel};
+    let mut engine = Engine::new(Services::standard(None));
+    for version in FineDetailVersion::ALL {
+        let terms = engine.execute(Command::ModelsTerms { model: repixel_engine::DownloadModel::upscaler(version.model()) });
+        if matches!(terms, Ok(repixel_engine::Outcome::Terms { needs: Some(needs), .. }) if needs.short_of_memory) {
+            eprintln!("skipped: this computer has too little memory for {version:?}, so there is nothing to choose");
+            return;
+        }
+    }
+    let services = Services::standard(None)
+        .with_upscaler(Arc::new(Nearest))
+        .with_upscaler_for(UpscaleModel::FineDetail, Arc::new(Nearest))
+        .with_upscaler_for(UpscaleModel::FineDetailLight, Arc::new(Nearest));
+    let (mut fixture, app) = window_over(services, None);
+    let _picture = open_an_image(&mut fixture, &app);
+    let press = |fixture: &mut Fixture, label: &str| {
+        let control = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is there: {:?}", texts(fixture)));
+        fixture.click(&control).settle();
+    };
+    press(&mut fixture, "Fine detail");
+    press(&mut fixture, "Change Version\u{2026}");
+    press(&mut fixture, "Light");
+    press(&mut fixture, "Use This Version");
+    let now = app.borrow();
+    let now = now.as_ref().unwrap();
+    assert_eq!(now.engine().state().fine_detail_version, FineDetailVersion::Light);
+    assert_eq!(now.settings().fine_detail_version(), Some(FineDetailVersion::Light), "kept for later sessions");
+    assert!(now.engine().state().jobs.is_empty(), "nothing was downloaded");
+}
+
+/// The panel follows the download of either version of Fine detail: one that fails says so beside Fine detail, also
+/// where the other version is the one in use.
+#[test]
+fn a_download_of_fine_details_other_version_is_followed_in_the_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let inference = repixel_inference::Inference::with_store(dir.path().join("connections.json")).unwrap();
+    let (mut fixture, app) = window_over(Services::standard(Some(inference)), None);
+    let picture = open_an_image(&mut fixture, &app);
+    let in_use = app.borrow().as_ref().map(|a| a.engine().state().fine_detail_version);
+    let other = repixel_core::FineDetailVersion::ALL.into_iter().find(|v| Some(*v) != in_use).unwrap();
+    let paths = vec![picture.path().join("photo-t.png")];
+    dispatch(&app, Command::ModelsInstallFiles { model: repixel_engine::DownloadModel::upscaler(other.model()), paths, accept_terms: true });
+    let shown = settle_until(&mut fixture, |t| t.iter().any(|s| s.starts_with("Download failed:")));
+    assert!(shown.iter().any(|t| t.starts_with("Download failed:")), "{shown:?}");
 }
 
 /// A model whose files did not arrive says so in a window of its own, over nothing else: what to do, each file with a

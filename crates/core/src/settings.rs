@@ -108,7 +108,7 @@ impl EnhanceSettings {
 
     /// The strength the fine-detail model runs at, or `None` for a model that takes none.
     pub fn creativity_level(&self) -> Option<u32> {
-        (self.model == UpscaleModel::FineDetail).then(|| u32::from(self.creativity.min(MAX_CREATIVITY)))
+        self.model.is_fine_detail().then(|| u32::from(self.creativity.min(MAX_CREATIVITY)))
     }
 
     /// The sharpening as a fraction, 0 to 1.

@@ -10,7 +10,8 @@
 //!   read), multiplied in f32;
 //! - the layer norms, the queries' and keys' RMS norms, the rotary positions, the residuals and the modulation run in
 //!   f32;
-//! - attention runs in the activations' type through Burn's plain attention (scores, softmax, product), one head at
+//! - the light version attends over each token's neighbourhood, a chunk of tokens at a time, all heads at once;
+//! - attention over the whole tile runs in the activations' type through Burn's plain attention (scores, softmax, product), one head at
 //!   a time on a 1024-px tile. All 20 heads at once would hold 20 × 4096² scores, twice over with the softmax: 2.7 GB
 //!   in f32, more than an 8 GB card has beside the weights. One head at a time holds about 0.13 GB. The scale is
 //!   given, which keeps Burn on its plain attention: left to choose on an RTX 3070, Burn took other kernels, and the
@@ -22,7 +23,8 @@
 //! during a step, so that on a graphics card with memory of its own the VAE has the card to itself while it works, and
 //! the step itself holds one block's weights rather than all of them (runner.rs).
 
-use crate::config::{Config, LATENT_CHANNELS};
+use crate::config::{BRIDGE_BLOCK, Config, LATENT_CHANNELS};
+use crate::neighborhood::{Chunk, Neighborhood};
 use crate::quantize::{Q8_BLOCK_BYTES, q8_0};
 use crate::weights::{Dtype, Weights, WeightsError};
 use crate::{Fault, LoadError};
@@ -76,11 +78,52 @@ impl Linear {
     }
 }
 
+/// A block's queries, keys and values: three layers, or one that gives them side by side (the light version).
+enum Projections {
+    Separate(Box<[Linear; 3]>),
+    Joined(Box<Linear>),
+}
+
+impl Projections {
+    fn forward(&self, x: Tensor<2>) -> [Tensor<2>; 3] {
+        match self {
+            Projections::Separate(layers) => {
+                let [q, k, v] = layers.as_ref();
+                [q.forward(x.clone()), k.forward(x.clone()), v.forward(x)]
+            }
+            Projections::Joined(layer) => {
+                let y = layer.forward(x);
+                let [tokens, all] = y.dims();
+                [0, 1, 2].map(|i| y.clone().slice([0..tokens, i * all / 3..(i + 1) * all / 3]))
+            }
+        }
+    }
+}
+
+/// The light version's layer between its blocks, added to what they pass on: a product without a bias, and the bias
+/// (`[1, width]`, f32).
+struct Bridge {
+    layer: Linear,
+    bias: Tensor<2>,
+}
+
+/// Neighbourhood attention's chunks, and its masks on the card: `[1, 1, queries, keys]`, true where a key is hidden.
+struct Windows {
+    chunks: Vec<Chunk>,
+    masks: Vec<Tensor<4, Bool>>,
+}
+
+impl Windows {
+    fn new(grid: usize, device: &Device) -> Windows {
+        let Neighborhood { chunks, masks } = Neighborhood::new(grid);
+        let masks = masks.into_iter().map(|m| Tensor::from_data(TensorData::new(m.hidden, [1, 1, m.queries, m.keys]), device));
+        Windows { chunks, masks: masks.collect() }
+    }
+}
+
 /// One block's layers and its rows of the baked tables.
 struct Block {
-    query: Linear,
-    key: Linear,
-    value: Linear,
+    projections: Projections,
     out: Linear,
     /// `[head]`, f32.
     query_norm: Tensor<1>,
@@ -97,6 +140,9 @@ struct Block {
 pub(crate) struct BurnTransformer {
     embed: Linear,
     blocks: Vec<Block>,
+    bridge: Option<Bridge>,
+    /// The light version's attention; `None` attends over the whole tile.
+    windows: Option<Windows>,
     /// `[timesteps, time width]` (f32).
     time_embed: Tensor<2>,
     out_modulation: Linear,
@@ -105,13 +151,14 @@ pub(crate) struct BurnTransformer {
     cos: Tensor<4>,
     sin: Tensor<4>,
     width: usize,
-    heads: usize,
     head: usize,
     latent: usize,
     timesteps: usize,
     time_width: usize,
     /// The activations' type between steps ([`activations`]).
     activations: FloatDType,
+    /// What a block passes on: the activations' type, or f32 in the light version.
+    carried: FloatDType,
     device: Device,
 }
 
@@ -154,11 +201,24 @@ impl HostLinear {
     }
 }
 
+/// A block's queries, keys and values in the processor's memory.
+enum HostProjections {
+    Separate(Box<[HostLinear; 3]>),
+    Joined(Box<HostLinear>),
+}
+
+impl HostProjections {
+    fn upload(&self, device: &Device, activations: FloatDType) -> Projections {
+        match self {
+            HostProjections::Separate(layers) => Projections::Separate(Box::new(layers.each_ref().map(|l| l.upload(device, activations)))),
+            HostProjections::Joined(layer) => Projections::Joined(Box::new(layer.upload(device, activations))),
+        }
+    }
+}
+
 /// One block's weights in the processor's memory.
 struct HostBlock {
-    query: HostLinear,
-    key: HostLinear,
-    value: HostLinear,
+    projections: HostProjections,
     out: HostLinear,
     query_norm: TensorData,
     key_norm: TensorData,
@@ -171,9 +231,7 @@ struct HostBlock {
 impl HostBlock {
     fn upload(&self, device: &Device, activations: FloatDType) -> Block {
         Block {
-            query: self.query.upload(device, activations),
-            key: self.key.upload(device, activations),
-            value: self.value.upload(device, activations),
+            projections: self.projections.upload(device, activations),
             out: self.out.upload(device, activations),
             query_norm: card(&self.query_norm, device),
             key_norm: card(&self.key_norm, device),
@@ -191,13 +249,14 @@ impl HostBlock {
 pub(crate) struct HostTransformer {
     embed: HostLinear,
     blocks: Vec<HostBlock>,
+    /// The light version's bridge: its layer and bias.
+    bridge: Option<(HostLinear, TensorData)>,
     time_embed: TensorData,
     out_modulation: HostLinear,
     out: HostLinear,
     cos: TensorData,
     sin: TensorData,
     width: usize,
-    heads: usize,
     head: usize,
     latent: usize,
     timesteps: usize,
@@ -219,29 +278,39 @@ impl HostTransformer {
     ) -> Result<HostTransformer, LoadError> {
         let width = config.model_dim;
         let head = config.head_dim();
+        let light = config.is_light();
         let timesteps = config.baked_timesteps.len();
         let patch = LATENT_CHANNELS * 4;
         let mut r = Reader { weights, quantize };
         let mut blocks = Vec::new();
         for i in 0..config.num_visual_blocks {
             let p = format!("visual_transformer_blocks.{i}");
+            let (heads, ff) = config.block(i);
+            let inner = heads * head;
             let block = HostBlock {
-                query: r.linear(&format!("{p}.self_attention.to_query"), width, width, true, Kind::Block)?,
-                key: r.linear(&format!("{p}.self_attention.to_key"), width, width, true, Kind::Block)?,
-                value: r.linear(&format!("{p}.self_attention.to_value"), width, width, true, Kind::Block)?,
-                out: r.linear(&format!("{p}.self_attention.out_layer"), width, width, true, Kind::Block)?,
+                projections: if light {
+                    HostProjections::Joined(Box::new(r.linear(&format!("{p}.self_attention.qkv"), width, 3 * inner, true, Kind::Block)?))
+                } else {
+                    HostProjections::Separate(Box::new([
+                        r.linear(&format!("{p}.self_attention.to_query"), width, inner, true, Kind::Block)?,
+                        r.linear(&format!("{p}.self_attention.to_key"), width, inner, true, Kind::Block)?,
+                        r.linear(&format!("{p}.self_attention.to_value"), width, inner, true, Kind::Block)?,
+                    ]))
+                },
+                out: r.linear(&format!("{p}.self_attention.out_layer"), inner, width, true, Kind::Block)?,
                 query_norm: r.floats(&format!("{p}.self_attention.query_norm.weight"), [head])?,
                 key_norm: r.floats(&format!("{p}.self_attention.key_norm.weight"), [head])?,
-                ff_in: r.linear(&format!("{p}.feed_forward.in_layer"), width, config.ff_dim, false, Kind::Block)?,
-                ff_out: r.linear(&format!("{p}.feed_forward.out_layer"), config.ff_dim, width, false, Kind::Block)?,
+                ff_in: r.linear(&format!("{p}.feed_forward.in_layer"), width, ff, false, Kind::Block)?,
+                ff_out: r.linear(&format!("{p}.feed_forward.out_layer"), ff, width, false, Kind::Block)?,
                 modulation: r.floats(&format!("{p}.visual_modulation_table"), [timesteps, 6 * width])?,
                 bias: r.floats(&format!("{p}.xattn_bias_table"), [timesteps, width])?,
             };
             blocks.extend(keep(block));
         }
-        if r.weights.has(&format!("visual_transformer_blocks.{}.self_attention.to_query.weight", config.num_visual_blocks)) {
+        if r.weights.has(&format!("visual_transformer_blocks.{}.self_attention.out_layer.weight", config.num_visual_blocks)) {
             return Err(WeightsError::Config("the weights have more blocks than the configuration".to_owned()).into());
         }
+        let bridge = if light { Some((r.linear("bridge", width, width, false, Kind::Activations)?, r.floats("bridge_bias", [width])?)) } else { None };
         let embed = r.linear("visual_embeddings.in_layer", patch, width, true, Kind::Activations)?;
         let time_embed = r.floats("time_embed_table", [timesteps, config.time_dim])?;
         let out_modulation = r.linear("out_layer.modulation.out_layer", config.time_dim, 2 * width, true, Kind::F32)?;
@@ -262,13 +331,13 @@ impl HostTransformer {
         Ok(HostTransformer {
             embed,
             blocks,
+            bridge,
             time_embed,
             out_modulation,
             out,
             cos: TensorData::new(angles.iter().map(|a| a.cos()).collect::<Vec<f32>>(), shape),
             sin: TensorData::new(angles.iter().map(|a| a.sin()).collect::<Vec<f32>>(), shape),
             width,
-            heads: width / head,
             head,
             latent: config.baked_latent_size,
             timesteps,
@@ -313,18 +382,23 @@ impl HostTransformer {
         let network = BurnTransformer {
             embed: self.embed.upload(device, activations),
             blocks,
+            bridge: self
+                .bridge
+                .as_ref()
+                .map(|(layer, bias)| Bridge { layer: layer.upload(device, activations), bias: card::<1>(bias, device).unsqueeze_dim::<2>(0) }),
+            windows: self.bridge.as_ref().map(|_| Windows::new(self.latent / 2, device)),
             time_embed: card(&self.time_embed, device),
             out_modulation: self.out_modulation.upload(device, activations),
             out: self.out.upload(device, activations),
             cos: card(&self.cos, device),
             sin: card(&self.sin, device),
             width: self.width,
-            heads: self.heads,
             head: self.head,
             latent: self.latent,
             timesteps: self.timesteps,
             time_width: self.time_width,
             activations,
+            carried: if self.bridge.is_some() { FloatDType::F32 } else { activations },
             device: device.clone(),
         };
         let _ = device.sync();
@@ -431,14 +505,15 @@ impl BurnTransformer {
         (normed * scale.add_scalar(1.0) + shift).cast(self.activations)
     }
 
-    /// `x + gate · y` in f32, then in the activations' type.
+    /// `x + gate · y` in f32, in the type blocks pass on.
     fn residual(&self, x: Tensor<2>, y: Tensor<2>, gate: Tensor<2>) -> Tensor<2> {
-        (x.cast(FloatDType::F32) + y.cast(FloatDType::F32) * gate).cast(self.activations)
+        (x.cast(FloatDType::F32) + y.cast(FloatDType::F32) * gate).cast(self.carried)
     }
 
-    /// `[tokens, width]` to `[1, heads, tokens, head]`; queries and keys RMS-normed and rotated.
+    /// `[tokens, heads × head]` to `[1, heads, tokens, head]`; queries and keys RMS-normed and rotated.
     fn heads(&self, x: Tensor<2>, norm: Option<&Tensor<1>>) -> Tensor<4> {
-        let (t, h, d) = (self.tokens(), self.heads, self.head);
+        let (t, d) = (self.tokens(), self.head);
+        let h = x.dims()[1] / d;
         let x = x.reshape([t, h, d]);
         let Some(norm) = norm else { return x.swap_dims(0, 1).reshape([1, h, t, d]) };
         let x = x.cast(FloatDType::F32);
@@ -452,10 +527,45 @@ impl BurnTransformer {
         turned.reshape([1, h, t, d]).cast(self.activations)
     }
 
-    /// Attention over every token, `[1, heads, tokens, head]` each, as many heads at a time as keep the score matrix
-    /// within [`ATTENTION_SCORE_BYTES`]. The heads are independent, so this is the same attention.
+    /// Attention, `[1, heads, tokens, head]` each: over the whole tile, or over each token's neighbourhood.
     fn attention(&self, q: Tensor<4>, k: Tensor<4>, v: Tensor<4>) -> Tensor<4> {
-        let (t, h, d) = (self.tokens(), self.heads, self.head);
+        match &self.windows {
+            Some(windows) => self.neighborhood_attention(windows, q, k, v),
+            None => self.whole_attention(q, k, v),
+        }
+    }
+
+    /// Each token attends to its window, a chunk of tokens at a time, all heads at once: 43 MB of scores in f32 at the
+    /// most on a 1024-px tile, for a block with all 20 heads.
+    fn neighborhood_attention(&self, windows: &Windows, q: Tensor<4>, k: Tensor<4>, v: Tensor<4>) -> Tensor<4> {
+        let (g, d) = (self.latent / 2, self.head);
+        let h = q.dims()[1];
+        let on_the_grid = |x: Tensor<4>| x.reshape([h, g, g, d]);
+        let (q, k, v) = (on_the_grid(q), on_the_grid(k), on_the_grid(v));
+        // Chunks come in row order, so each row of chunks is joined along the columns and the rows then along the rows.
+        let mut rows = Vec::new();
+        let mut row = Vec::new();
+        for chunk in &windows.chunks {
+            let part = |x: &Tensor<4>, rows: &std::ops::Range<usize>, columns: &std::ops::Range<usize>| {
+                x.clone().slice([0..h, rows.clone(), columns.clone(), 0..d]).reshape([1, h, rows.len() * columns.len(), d])
+            };
+            let mask = chunk.mask.and_then(|m| windows.masks.get(m)).map(|m| m.clone().expand([1, h, chunk.queries(), chunk.keys()]));
+            // Given a scale, Burn always takes its plain attention (see the top).
+            let options = AttentionModuleOptions { scale: Some(1.0 / (d as f64).sqrt()), ..AttentionModuleOptions::default() };
+            let (keys, values) = (part(&k, &chunk.key_rows, &chunk.key_columns), part(&v, &chunk.key_rows, &chunk.key_columns));
+            let y = attention(part(&q, &chunk.rows, &chunk.columns), keys, values, mask, None, options);
+            row.push(y.reshape([h, chunk.rows.len(), chunk.columns.len(), d]));
+            if chunk.columns.end == g {
+                rows.push(Tensor::cat(std::mem::take(&mut row), 2));
+            }
+        }
+        Tensor::cat(rows, 1).reshape([1, h, g * g, d])
+    }
+
+    /// Attention over every token, as many heads at a time as keep the score matrix within [`ATTENTION_SCORE_BYTES`].
+    /// The heads are independent, so this is the same attention.
+    fn whole_attention(&self, q: Tensor<4>, k: Tensor<4>, v: Tensor<4>) -> Tensor<4> {
+        let (t, h, d) = (self.tokens(), q.dims()[1], self.head);
         // Given a scale, Burn always takes its plain attention (see the top).
         let options = || AttentionModuleOptions { scale: Some(1.0 / (d as f64).sqrt()), ..AttentionModuleOptions::default() };
         let per = (ATTENTION_SCORE_BYTES / (t * t * 4).max(1)).clamp(1, h);
@@ -472,16 +582,18 @@ impl BurnTransformer {
     }
 
     fn block(&self, b: &Block, x: Tensor<2>, row: usize) -> Tensor<2> {
-        let (w, t, h, d) = (self.width, self.tokens(), self.heads, self.head);
+        let (w, t, d) = (self.width, self.tokens(), self.head);
         let m = b.modulation.clone().slice([row..row + 1, 0..6 * w]);
         let part = |j: usize| m.clone().slice([0..1, j * w..(j + 1) * w]);
         let n = self.modulate(x.clone(), part(0), part(1));
-        let q = self.heads(b.query.forward(n.clone()), Some(&b.query_norm));
-        let k = self.heads(b.key.forward(n.clone()), Some(&b.key_norm));
-        let v = self.heads(b.value.forward(n), None);
-        let a = self.attention(q, k, v).reshape([h, t, d]).swap_dims(0, 1).reshape([t, w]);
+        let [q, k, v] = b.projections.forward(n);
+        let q = self.heads(q, Some(&b.query_norm));
+        let k = self.heads(k, Some(&b.key_norm));
+        let v = self.heads(v, None);
+        let h = q.dims()[1];
+        let a = self.attention(q, k, v).reshape([h, t, d]).swap_dims(0, 1).reshape([t, h * d]);
         let x = self.residual(x, b.out.forward(a), part(2));
-        let x = (x.cast(FloatDType::F32) + b.bias.clone().slice([row..row + 1, 0..w])).cast(self.activations);
+        let x = (x.cast(FloatDType::F32) + b.bias.clone().slice([row..row + 1, 0..w])).cast(self.carried);
         let n = self.modulate(x.clone(), part(3), part(4));
         let f = gelu(b.ff_in.forward(n).cast(FloatDType::F32)).cast(self.activations);
         self.residual(x, b.ff_out.forward(f), part(5))
@@ -517,11 +629,14 @@ impl BurnTransformer {
             *p = latent[ch * l * l + (2 * r + dy) * l + 2 * q + dx];
         }
         let x = Tensor::<2>::from_data(TensorData::new(patches, [g * g, 4 * c]), &self.device).cast(self.activations);
-        let mut x = self.embed.forward(x);
+        let mut x = self.embed.forward(x).cast(self.carried);
         let sync = |what: &str| self.device.sync().map_err(|e| Fault::Failed(format!("{what}: {e:?}")));
         for (i, b) in blocks.enumerate() {
             if stop() {
                 return Err(Fault::Cancelled);
+            }
+            if let Some(bridge) = self.bridge.as_ref().filter(|_| i == BRIDGE_BLOCK) {
+                x = x.clone().cast(FloatDType::F32) + bridge.layer.forward(x.cast(self.activations)).cast(FloatDType::F32) + bridge.bias.clone();
             }
             x = self.block(b.borrow(), x, row);
             sync("a block")?;

@@ -31,6 +31,8 @@ repixel-cli upscale --model photo dog.jpg                 # enlarge with it: the
 repixel-cli models download art                           # the art model (drawings, anime, cartoons)
 repixel-cli upscale --model art drawing.png               # enlarge with it
 repixel-cli models download fine-detail                   # the fine-detail model (8.1 GB fetched, 4.2 GB kept; a Mac with 16 GB)
+repixel-cli models download fine-detail-light             # its light version (4.2 GB fetched, 2.2 GB kept; a PC with 8 GB, a Mac with 16 GB)
+repixel-cli upscale --model fine-detail --fine-detail-version light photo.jpg   # run Fine detail with the light version
 repixel-cli models install-files general FILE FILE        # install a model from files downloaded in a browser (a failed download lists them)
 repixel-cli models folder                                 # where models download and install to, and models used from another folder
 repixel-cli models folder "/Volumes/Big/AI models"        # models go there from now on (shared with the other Craft apps)
@@ -119,7 +121,7 @@ Engine commands for enhancement settings:
 - `enhance.set_scale`.
 
 `repixel-cli upscale` takes the same as `--model general|photo|web-photo|art|text|fine-detail`, `--creativity 0-8` (4 by
-default), `--detail auto|full|2|3|4` (Auto by default), `--faces` and `--face-strength 0-100` (80 by default), `--dust off|first|only`, `--colorize off|first|only` and
+default), `--fine-detail-version full|light` (the one installed by default), `--detail auto|full|2|3|4` (Auto by default), `--faces` and `--face-strength 0-100` (80 by default), `--dust off|first|only`, `--colorize off|first|only` and
 `--color-strength 0-100` (75 by default). Before each picture that `fine-detail` enlarges, or that is cleaned or colorized, it
 prints the estimate.
 
@@ -155,6 +157,12 @@ Engine commands for enhancement:
 - `models.set_photo_version` (`{"version":"detailed"}` or `"faster"`): which model Photo runs for every image, as
   Preferences' Photo model sets it; an image keeps Photo as its choice, and the version is fixed when an enhancement
   is queued;
+- `models.set_fine_detail_version` (`{"version":"full"}` or `"light"`): which model Fine detail runs for every image; an image
+  keeps Fine detail as its choice, and the version is fixed when an enhancement is queued. Installing a version chooses it.
+  At start it is the full one where it is installed and the computer has the memory for it, or else the light one where that
+  is installed; with neither, the one for the computer's memory. `models.terms` for `fine_detail` and `fine_detail_light` says
+  in `needs` whether it is that one (`recommended`) and whether the computer has too little memory for it
+  (`short_of_memory`);
 - `models.status` (`dust` is for removing dust and for colorizing): `{"models":{"general":…,"photo":…,"photo_fast":…,"web_photo":…,"art":…,"text":…},"faces":…,"denoise":true|false,"compression":…,"dust":…}`,
   each an availability (`"status":"ready"` with the model and devices, or `"unavailable"` with the reason);
 - `models.download` (the same models; the face model with `{"model":"faces","accept_terms":true}`):

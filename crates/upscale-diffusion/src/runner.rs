@@ -5,8 +5,9 @@ use crate::resize::bicubic;
 use crate::transformer::Transformer;
 use crate::transformer_burn::{BurnTransformer, HostTransformer, activations};
 use crate::vae::{Layers, Vae};
+use crate::version::Version;
 use crate::weights::{Dtype, Weights, WeightsError};
-use crate::{CONFIG_FILE, CREATIVITY_PARAM, ENGINE, Fault, LoadError, MODEL_ID, MODEL_LABEL, SCALING, VAE_FILE};
+use crate::{CREATIVITY_PARAM, ENGINE, Fault, LoadError, SCALING, VAE_FILE};
 use burn::prelude::Device as BurnDevice;
 use burn::tensor::{FloatDType, Tensor as BurnTensor, TensorData};
 use craft::image_codecs::{self as codecs, ChannelLayout, EncodeOptions, Format, Image, PngCompression};
@@ -139,7 +140,7 @@ fn pci_ids(fingerprint: &str) -> Option<(u32, u32)> {
 fn memory_for(transformer: &Path, turns: Turns) -> Option<u64> {
     let t = std::fs::metadata(transformer).ok()?.len();
     let v = std::fs::metadata(transformer.with_file_name(VAE_FILE)).ok()?.len();
-    let config = Config::read(&transformer.with_file_name(CONFIG_FILE)).ok()?;
+    let config = Config::read(&transformer.with_file_name(Version::of(transformer).config_file())).ok()?;
     let (tile, blocks) = (config.tile() as u64, config.num_visual_blocks.max(1) as u64);
     // Q8_0 keeps 34 bytes per 32 values, against 64 in BF16 (RePixel's file is 8-bit already); the VAE's BF16 file
     // becomes an f32 encoder and an f16 decoder.
@@ -223,18 +224,24 @@ impl Network {
     }
 }
 
-/// Kandinsky ImageSR 2.0 on the graphics card.
+/// Kandinsky ImageSR 2.0, in one of its two versions, on the graphics card.
 pub struct DiffusionRunner {
     info: ModelInfo,
+    version: Version,
 }
 
 impl DiffusionRunner {
-    /// The runner: capability `image.upscale`, one `Source` tile in.
+    /// The full version's runner: capability `image.upscale`, one `Source` tile in.
     pub fn new() -> Result<Self, AiError> {
-        let id = ModelId::new(MODEL_ID).map_err(|e| AiError::invalid(e.to_string()))?;
+        Self::for_version(Version::Full)
+    }
+
+    /// `version`'s runner.
+    pub fn for_version(version: Version) -> Result<Self, AiError> {
+        let id = ModelId::new(version.model_id()).map_err(|e| AiError::invalid(e.to_string()))?;
         let capability = CapabilityId::parse("image.upscale").map_err(|e| AiError::invalid(e.to_string()))?;
         let spec = CapabilitySpec::new(capability).accepting(InputRole::Source, 1).requiring(InputRole::Source);
-        Ok(DiffusionRunner { info: ModelInfo::new(id, MODEL_LABEL).with(spec) })
+        Ok(DiffusionRunner { info: ModelInfo::new(id, version.label()).with(spec), version })
     }
 }
 
@@ -254,6 +261,9 @@ impl ModelRunner for DiffusionRunner {
     }
 
     fn load(&self, weights: &Path) -> Result<Box<dyn LoadedModel>, AiError> {
+        if Version::of(weights) != self.version {
+            return Err(AiError::unsupported(format!("{} is not a file of {}.", file_name(weights), self.version.label())));
+        }
         Ok(Box::new(LoadedDiffusion::load(weights)?))
     }
 
@@ -294,8 +304,8 @@ impl From<LoadError> for AiError {
 
 impl LoadedDiffusion {
     /// Loads the transformer file at `transformer` (RePixel's 8-bit file or the publisher's) with its siblings: the VAE
-    /// ([`VAE_FILE`]) and the transformer's configuration ([`CONFIG_FILE`]) in the same folder. The blocks' linear
-    /// layers are 8-bit either way. The transformer runs on [`TransformerEngine::from_env`].
+    /// ([`VAE_FILE`]) and the transformer's configuration ([`Version::config_file`]) in the same folder. The file's name
+    /// says which version it is. The blocks' linear layers are 8-bit either way. The transformer runs on [`TransformerEngine::from_env`].
     pub fn load(transformer: &Path) -> Result<Self, AiError> {
         Self::load_on(transformer, true, TransformerEngine::from_env())
     }
@@ -315,7 +325,11 @@ impl LoadedDiffusion {
     /// As [`LoadedDiffusion::load_on`], with `turns` saying whether the transformer on Burn takes turns with the VAE
     /// on the card. On Candle (Metal, whose card shares the system's memory) the transformer always stays.
     pub fn load_taking_turns(transformer: &Path, quantize: bool, engine: TransformerEngine, turns: Turns) -> Result<Self, AiError> {
-        let config = Config::read(&transformer.with_file_name(CONFIG_FILE)).map_err(|e| not_this_model(&e))?;
+        let version = Version::of(transformer);
+        let config = Config::read(&transformer.with_file_name(version.config_file())).map_err(|e| not_this_model(&e))?;
+        if config.is_light() != (version == Version::Light) {
+            return Err(not_this_model(&WeightsError::Config(format!("{} belongs to the model's other version", version.config_file()))));
+        }
         let vae_path = transformer.with_file_name(VAE_FILE);
         let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).map_err(|_| AiError::unsupported(format!("{} is missing beside the model.", file_name(p))));
         if size(transformer)? > MAX_TRANSFORMER_BYTES || size(&vae_path)? > MAX_VAE_BYTES {
