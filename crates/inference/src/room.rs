@@ -88,7 +88,7 @@ impl Computer {
             (Some(Card { name, memory: None }), Some(models)) => card::accepted_card(models).as_deref() == Some(name.as_str()),
             _ => false,
         };
-        Computer { system, memory: total_memory(), card, card_accepted }
+        Computer { system, memory: computer_memory(), card, card_accepted }
     }
 
     /// The name of this PC's graphics card when its memory could not be read.
@@ -101,7 +101,7 @@ impl Computer {
 }
 
 /// This computer's memory in bytes; `None` where it cannot be read.
-pub(crate) fn total_memory() -> Option<u64> {
+pub fn computer_memory() -> Option<u64> {
     let mut system = sysinfo::System::new();
     system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
     Some(system.total_memory()).filter(|bytes| *bytes > 0)
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn this_computers_figures_are_read() {
-        assert!(total_memory().is_some_and(|m| m > 1 << 30));
+        assert!(computer_memory().is_some_and(|m| m > 1 << 30));
         assert!(free_disk(&std::env::temp_dir().join("a/folder/not/made/yet")).is_some());
     }
 }
