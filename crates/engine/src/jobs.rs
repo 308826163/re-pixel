@@ -462,6 +462,10 @@ fn enhance(job: JobId, image: ImageId, task: &EnhanceTask, runners: &Runners, ca
         Ok(source) => source,
         Err(message) => return Update::Failed { job, message },
     };
+    // Refused before dust removal, colorizing or repair take their time.
+    if let Err(e) = repixel_enhancement::check(runner, Picture { dimensions: source.dimensions, rgba: &source.rgba }, task.request, task.detail) {
+        return Update::Failed { job, message: e.to_string() };
+    }
     let Restored { image: source, dust, color, .. } = match restored(job, source, task, runners, cancel, send) {
         Ok(done) => done,
         Err(stopped) => return stopped.update(job),

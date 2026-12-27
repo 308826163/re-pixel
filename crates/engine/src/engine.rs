@@ -1776,6 +1776,63 @@ mod tests {
         assert!(e.state().jobs.is_empty(), "nothing was started");
     }
 
+    #[test]
+    fn a_wide_picture_is_enlarged_to_a_size_that_is_allowed() {
+        // The stand-in makes 68000 pixels across, more than a picture may have, on the way to 34000.
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = Engine::new(Services::standard(None).with_upscaler(Nearest::new(4)));
+        e.execute(Command::FileOpen { paths: vec![real_png(dir.path(), "wide", 17_000, 3)] }).unwrap();
+        e.execute(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: 2.0 } }).unwrap();
+        let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+        assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+        let result = e.result(e.state().selected.unwrap()).unwrap();
+        assert_eq!(result.dimensions, Dimensions::new(34_000, 6).unwrap());
+    }
+
+    /// A stand-in for a model whose tiles no computer has the memory for.
+    struct Boundless;
+
+    impl repixel_enhancement::TileRunner for Boundless {
+        fn ready(&self) -> Result<String, String> {
+            Ok("Stand-in".into())
+        }
+
+        fn context(&self) -> u32 {
+            0
+        }
+
+        fn max_tile_pixels(&self) -> u64 {
+            u64::MAX
+        }
+
+        fn scale(&self) -> u32 {
+            4
+        }
+
+        fn windows(&self) -> Option<repixel_enhancement::Windows> {
+            // More than an address space, so nothing can start filling it either.
+            Some(repixel_enhancement::Windows::quarter_overlap(20_000_000))
+        }
+
+        fn start(&self, _rgb: Vec<u8>, _w: u32, _h: u32) -> Result<Box<dyn repixel_enhancement::RunningTile>, String> {
+            Err("no tile should start".into())
+        }
+    }
+
+    #[test]
+    fn a_size_the_computer_has_no_memory_for_is_refused_before_the_picture_is_colorized() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paint, runs) = Paint::new(Ok("Stand-in"));
+        let mut e = Engine::new(Services::standard(None).with_upscaler(Arc::new(Boundless)).with_colorize(paint));
+        e.execute(Command::FileOpen { paths: vec![real_png(dir.path(), "wide", 17_000, 3)] }).unwrap();
+        e.execute(Command::EnhanceSetScale { request: ScaleRequest::Factor { factor: 2.0 } }).unwrap();
+        e.execute(Command::EnhanceSetColorize { colorize: Colorize::First }).unwrap();
+        let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+        let state = e.wait(job, WAIT).map(|j| j.state.clone());
+        assert!(matches!(&state, Some(JobState::Failed { message }) if message.contains("34000 × 6") && message.contains("memory")), "{state:?}");
+        assert_eq!(runs.load(Ordering::Relaxed), 0, "nothing ran on the picture");
+    }
+
     fn started(outcome: Result<Outcome, EngineError>) -> JobId {
         match outcome {
             Ok(Outcome::Started { job }) => job.id,
