@@ -37,7 +37,7 @@ pub use feature::{
 pub use feature::{DUST_LABEL, FINE_DETAIL_LABEL, FINE_DETAIL_Q8_BYTES, FINE_DETAIL_REVISION, dust_feature, fine_detail_feature};
 pub use folder::{InstalledElsewhere, ModelsFolder};
 pub use repixel_core::UpscaleModel;
-pub use room::{FINE_DETAIL_MIN_CARD_MEMORY, FINE_DETAIL_MIN_MEMORY, Room, UnreadCard};
+pub use room::{FINE_DETAIL_MIN_CARD_MEMORY, FINE_DETAIL_MIN_MEMORY, Room, UnreadCard, computer_memory};
 pub use tile::{TileJob, TilePoll};
 
 pub use craft_ai_client::RoleStatus;
