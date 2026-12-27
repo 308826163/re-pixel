@@ -23,7 +23,9 @@
 //! the step itself holds one block's weights rather than all of them (runner.rs).
 
 use crate::config::{Config, LATENT_CHANNELS};
+use crate::pieces::{TOKENS_AT_ONCE, by_tokens};
 use crate::quantize::{Q8_BLOCK_BYTES, q8_0};
+use crate::runner::{read, sync};
 use crate::weights::{Dtype, Weights, WeightsError};
 use crate::{Fault, LoadError};
 use burn::prelude::*;
@@ -112,6 +114,8 @@ pub(crate) struct BurnTransformer {
     time_width: usize,
     /// The activations' type between steps ([`activations`]).
     activations: FloatDType,
+    /// Tokens the layers take at once; `None`: all of them ([`by_tokens`]).
+    at_once: Option<usize>,
     device: Device,
 }
 
@@ -297,7 +301,7 @@ impl HostTransformer {
         progress: &dyn Fn(usize, usize),
     ) -> Result<Vec<f32>, Fault> {
         let activations = activations(device);
-        let network = self.assemble(Vec::new(), device, activations);
+        let network = self.assemble(Vec::new(), device, activations, Some(TOKENS_AT_ONCE));
         let uploaded = |b: &HostBlock| {
             let block = b.upload(device, activations);
             let _ = device.sync();
@@ -308,8 +312,8 @@ impl HostTransformer {
         network.velocity_through(latent, row, stop, progress, self.blocks.len(), first.into_iter().chain(rest.map(uploaded)))
     }
 
-    /// The network on `device` with `blocks` already there.
-    fn assemble(&self, blocks: Vec<Block>, device: &Device, activations: FloatDType) -> BurnTransformer {
+    /// The network on `device` with `blocks` already there, its layers taking `at_once` tokens at a time.
+    fn assemble(&self, blocks: Vec<Block>, device: &Device, activations: FloatDType, at_once: Option<usize>) -> BurnTransformer {
         let network = BurnTransformer {
             embed: self.embed.upload(device, activations),
             blocks,
@@ -325,6 +329,7 @@ impl HostTransformer {
             timesteps: self.timesteps,
             time_width: self.time_width,
             activations,
+            at_once,
             device: device.clone(),
         };
         let _ = device.sync();
@@ -415,7 +420,7 @@ impl BurnTransformer {
             let _ = device.sync();
             None
         })?;
-        Ok(host.assemble(blocks, device, activations))
+        Ok(host.assemble(blocks, device, activations, None))
     }
 
     fn tokens(&self) -> usize {
@@ -471,20 +476,26 @@ impl BurnTransformer {
         Tensor::cat(parts, 1)
     }
 
-    fn block(&self, b: &Block, x: Tensor<2>, row: usize) -> Tensor<2> {
+    /// One block. Only the attention reads across tokens; what comes before and after it goes by [`by_tokens`].
+    fn block(&self, b: &Block, x: Tensor<2>, row: usize) -> Result<Tensor<2>, Fault> {
         let (w, t, h, d) = (self.width, self.tokens(), self.heads, self.head);
         let m = b.modulation.clone().slice([row..row + 1, 0..6 * w]);
         let part = |j: usize| m.clone().slice([0..1, j * w..(j + 1) * w]);
-        let n = self.modulate(x.clone(), part(0), part(1));
-        let q = self.heads(b.query.forward(n.clone()), Some(&b.query_norm));
-        let k = self.heads(b.key.forward(n.clone()), Some(&b.key_norm));
-        let v = self.heads(b.value.forward(n), None);
+        let [q, k, v] = by_tokens(&self.device, t, self.at_once, |tokens| {
+            let n = self.modulate(x.clone().slice([tokens, 0..w]), part(0), part(1));
+            [b.query.forward(n.clone()), b.key.forward(n.clone()), b.value.forward(n)]
+        })?;
+        let (q, k, v) = (self.heads(q, Some(&b.query_norm)), self.heads(k, Some(&b.key_norm)), self.heads(v, None));
         let a = self.attention(q, k, v).reshape([h, t, d]).swap_dims(0, 1).reshape([t, w]);
-        let x = self.residual(x, b.out.forward(a), part(2));
-        let x = (x.cast(FloatDType::F32) + b.bias.clone().slice([row..row + 1, 0..w])).cast(self.activations);
-        let n = self.modulate(x.clone(), part(3), part(4));
-        let f = gelu(b.ff_in.forward(n).cast(FloatDType::F32)).cast(self.activations);
-        self.residual(x, b.ff_out.forward(f), part(5))
+        let [x] = by_tokens(&self.device, t, self.at_once, |tokens| {
+            let (x, a) = (x.clone().slice([tokens.clone(), 0..w]), a.clone().slice([tokens, 0..w]));
+            let x = self.residual(x, b.out.forward(a), part(2));
+            let x = (x.cast(FloatDType::F32) + b.bias.clone().slice([row..row + 1, 0..w])).cast(self.activations);
+            let n = self.modulate(x.clone(), part(3), part(4));
+            let f = gelu(b.ff_in.forward(n).cast(FloatDType::F32)).cast(self.activations);
+            [self.residual(x, b.ff_out.forward(f), part(5))]
+        })?;
+        Ok(x)
     }
 
     /// The velocity for a scaled latent `[16 × L × L]` (channel-major) at table row `row`, as `[16 × L × L]`.
@@ -518,13 +529,12 @@ impl BurnTransformer {
         }
         let x = Tensor::<2>::from_data(TensorData::new(patches, [g * g, 4 * c]), &self.device).cast(self.activations);
         let mut x = self.embed.forward(x);
-        let sync = |what: &str| self.device.sync().map_err(|e| Fault::Failed(format!("{what}: {e:?}")));
         for (i, b) in blocks.enumerate() {
             if stop() {
                 return Err(Fault::Cancelled);
             }
-            x = self.block(b.borrow(), x, row);
-            sync("a block")?;
+            x = self.block(b.borrow(), x, row)?;
+            sync(&self.device, "a block")?;
             progress(i + 1, count);
         }
         let w = self.width;
@@ -532,7 +542,7 @@ impl BurnTransformer {
         let m = self.out_modulation.forward(silu(te));
         let (shift, scale) = (m.clone().slice([0..1, 0..w]), m.slice([0..1, w..2 * w]));
         let y = self.out.forward(self.modulate(x, shift, scale)).cast(FloatDType::F32);
-        let y = y.into_data().try_into_vec::<f32>().map_err(|e| Fault::Failed(format!("reading the velocity back: {e:?}")))?;
+        let y = read(y, "reading the velocity back")?;
         self.device.memory_cleanup();
         if y.len() != g * g * 4 * c {
             return Err(Fault::Failed("the velocity came back the wrong size".to_owned()));

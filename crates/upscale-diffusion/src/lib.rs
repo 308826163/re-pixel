@@ -33,6 +33,7 @@
 mod config;
 mod gguf;
 mod klein;
+mod pieces;
 mod quantize;
 mod resize;
 mod runner;
