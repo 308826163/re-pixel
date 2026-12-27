@@ -273,7 +273,7 @@ Built on 2026-12-06:
 - **The scales.** A runner can now have several native scales. The pipeline picks the smallest that reaches the size
   asked for, after any real-detail shrink, and the largest in chained passes beyond 4×. A 1.5× request runs at 2×
   and is resampled down; 1× restores at the picture's own size.
-- **The strength.** `enhance.set_creativity` (0 to 8, default 4) and `--creativity N` go to every tile as the
+- **The strength.** `enhance.set_creativity` (0 to 8, default 4; 6 for [the light version](#the-light-version)) and `--creativity N` go to every tile as the
   runner's `creativity` option. Results record the native `scale` and the `creativity`.
 - **The estimate.** `enhance.estimate` reports the model, scale, passes and tiles, worked out by the pipeline's own
   planning (the tests check it counts the tiles a run makes).

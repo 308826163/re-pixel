@@ -24,11 +24,15 @@ Fine detail needed 16 GB of memory in a PC. Kandinsky Lab published a smaller ve
 - Installed from the publisher's files on an Apple M5 Pro, converted, and run. Peak memory there: 6.9 GB, 8.9 GB for the full version.
 - The window with 64 GB, with a pretended 8 GB PC, with both versions installed, and at the smallest window size.
 
-## Where it is weaker
+## Where it is weaker, and its New detail
 
-At 4×, small faces and small text come out a little weaker than with the full version. **A very blurry photo stays soft at the usual
-strength of 4**, where the full version repairs it. On three such pictures strength 6 was enough. The publisher's own code gives the
-same results. The panel says so under the strength when the light version is in use.
+At 4×, small faces and small text come out a little weaker than with the full version. **A very blurry photo stays soft at New detail
+4**, where the full version repairs it. The publisher's own code gives the same results.
+
+New detail therefore starts at 6 for the light version, and stays at 4 for the full one (the owner's decision, after trying both). Three
+very blurry pictures were repaired at 6. Six normal ones came out nearly the same at 4 and at 6, but for one more wrong letter in a
+page of text. At 1× and 2× the photos tried are good at either level, and text is a little worse at 6. A level that someone chooses
+holds for both versions.
 
 ## Not verified
 

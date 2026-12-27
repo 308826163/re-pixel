@@ -449,7 +449,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         id: "enhance.set_creativity",
-        summary: "Set how much new detail the fine-detail model draws, 0 (closest to the picture; for text and faces) to 8 (default 4)",
+        summary: "Set how much new detail the fine-detail model draws, 0 (closest to the picture; for text and faces) to 8 (until it is set: 4 with the full version, 6 with the light one)",
         kind: CommandKind::Change,
         args: Some(r#"{"level": 4}"#),
         needs_selection: false,

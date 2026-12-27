@@ -1721,7 +1721,7 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
     let sharpen = current.sharpen;
     let denoise = current.denoise;
     let compression = current.compression;
-    let creativity = current.creativity;
+    let creativity = current.creativity_for(fine_detail_version);
     let color_strength = current.color_strength;
     let enlarges = current.enlarges();
     let repair_model = app.compression().clone();
@@ -1902,9 +1902,9 @@ fn settings(ui: &mut Ui, app: &mut RePixelApp) {
                         let _ = Text::new(shown.clone()).show(ui);
                     });
                     let mut note = tr.t("Lower for text, faces and documents; higher levels draw more that was never in the picture.");
-                    // At 4 it leaves a very blurry photo soft, where the full version repairs it.
+                    // Why it starts higher than the full version, which repairs such a photo at 4.
                     if fine_detail_version == FineDetailVersion::Light {
-                        note = format!("{note} {}", tr.t("Very blurry photos need 6 or more."));
+                        note = format!("{note} {}", tr.t("Below 6, very blurry photos may stay soft."));
                     }
                     let out = Slider::new(Bind::bound(&mut level), 0.0..=f64::from(MAX_CREATIVITY))
                         .label(tr.t("New detail"))

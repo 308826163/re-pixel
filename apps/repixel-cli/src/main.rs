@@ -95,10 +95,10 @@ enum Cmd {
         /// a PC with 8 GB runs its light version: `models download fine-detail-light`).
         #[arg(long, value_enum, default_value_t = ModelArg::General)]
         model: ModelArg,
-        /// How much new detail fine-detail draws: 0 (closest to the picture; for text and faces) to 8. Other models
-        /// ignore it.
-        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(0..=8))]
-        creativity: u8,
+        /// How much new detail fine-detail draws: 0 (closest to the picture; for text and faces) to 8. Without it, 4 with
+        /// the full version and 6 with the light one. Other models ignore it.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..=8))]
+        creativity: Option<u8>,
         /// Which model photo runs: detailed (a transformer, the most detail; recommended) or faster (Real-ESRGAN
         /// x4plus, about twice as fast, softer; `models download photo-faster` fetches it).
         #[arg(long, value_enum, default_value_t = PhotoVersionArg::Detailed)]
@@ -498,8 +498,8 @@ fn main() -> ExitCode {
                 Command::EnhanceSetDust { dust: dust.into() },
                 Command::EnhanceSetColorize { colorize: colorize.into() },
                 Command::EnhanceSetColorStrength { amount: color_strength },
-                Command::EnhanceSetCreativity { level: creativity },
             ];
+            setup.extend(creativity.map(|level| Command::EnhanceSetCreativity { level }));
             setup.extend(fine_detail_version.map(|v| Command::ModelsSetFineDetailVersion { version: v.into() }));
             let crop = match (crop, crop_ratio) {
                 (_, Some(ratio)) => Some(Crop::Ratio(ratio)),

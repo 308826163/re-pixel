@@ -75,7 +75,8 @@ Engine commands for enhancement settings:
   reaches the size asked for, chained beyond 4×); the slowest by far, about 40 s a 1024-px tile on an M4, on a Mac
   with 16 GB. Results report the native `scale` it ran at and, for it, the `creativity`;
 - `enhance.set_creativity` (`{"level":4}`, 0 to 8): how much new detail `fine_detail` draws, 0 closest to the picture
-  (for text and faces), 4 by default; other models ignore it;
+  (for text and faces). Until it is set, an image's `creativity` is `null` and each version runs at its own level: 4 for the
+  full one, 6 for the light one. Other models ignore it;
 - `enhance.estimate`: what enlarging the selected image would take: the model, its native `scale`, `passes` and
   `tiles`, and, where a tile's time is known, `seconds_per_tile` (`measured` in this session, or else a typical
   figure: the fine-detail model's on an M4), `setup_seconds` for preparing the model the first time it runs after
@@ -120,8 +121,8 @@ Engine commands for enhancement settings:
   reason) until the face model can run; results report `faces` (how many were restored);
 - `enhance.set_scale`.
 
-`repixel-cli upscale` takes the same as `--model general|photo|web-photo|art|text|fine-detail`, `--creativity 0-8` (4 by
-default), `--fine-detail-version full|light` (the one installed by default), `--detail auto|full|2|3|4` (Auto by default), `--faces` and `--face-strength 0-100` (80 by default), `--dust off|first|only`, `--colorize off|first|only` and
+`repixel-cli upscale` takes the same as `--model general|photo|web-photo|art|text|fine-detail`, `--creativity 0-8` (by
+default 4 with the full version of Fine detail and 6 with the light one), `--fine-detail-version full|light` (the one installed by default), `--detail auto|full|2|3|4` (Auto by default), `--faces` and `--face-strength 0-100` (80 by default), `--dust off|first|only`, `--colorize off|first|only` and
 `--color-strength 0-100` (75 by default). Before each picture that `fine-detail` enlarges, or that is cleaned or colorized, it
 prints the estimate.
 

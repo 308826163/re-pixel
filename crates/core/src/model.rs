@@ -31,15 +31,13 @@ pub enum UpscaleModel {
     FineDetail,
     /// Kandinsky ImageSR 2.0 Flash: the fine-detail model's light version, by the same publisher, with half the weights. It
     /// needs less of a PC's memory (8 GB) and draws about as well, a little weaker on small faces and small print at 4×. A
-    /// very blurry photo stays soft at strength 4 and needs 6 or more.
+    /// very blurry photo stays soft at strength 4, so its strength starts at 6 ([`FineDetailVersion::usual_creativity`]).
     /// Not offered on its own: "Fine detail" runs it when [`FineDetailVersion::Light`] is chosen.
     FineDetailLight,
 }
 
 /// The strongest level of [`UpscaleModel::FineDetail`]'s strength.
 pub const MAX_CREATIVITY: u8 = 8;
-/// Its level when none is chosen: the publisher's default.
-pub const DEFAULT_CREATIVITY: u8 = 4;
 
 /// Which model "Photo" runs: a choice in Preferences, for the whole app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -71,6 +69,15 @@ impl FineDetailVersion {
         match self {
             FineDetailVersion::Full => UpscaleModel::FineDetail,
             FineDetailVersion::Light => UpscaleModel::FineDetailLight,
+        }
+    }
+
+    /// The strength it runs at when none is chosen: the publisher's default for the full version, and more for the light
+    /// one, which leaves a very blurry photo soft at that (docs/progress/2026-12-26-fine-detail-light.md).
+    pub fn usual_creativity(self) -> u8 {
+        match self {
+            FineDetailVersion::Full => 4,
+            FineDetailVersion::Light => 6,
         }
     }
 

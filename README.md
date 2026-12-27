@@ -66,7 +66,7 @@ licence ([model licensing](docs/model-licensing.md), [model support](docs/model-
 | Art | [Real-ESRGAN Anime v3](https://github.com/xinntao/Real-ESRGAN) by Xintao Wang and others | Drawings, anime and cartoons | 3 MB | BSD-3-Clause (code) |
 | Text | [2x Text2HD RealPLKSR](https://github.com/starinspace/StarinspaceUpscale) by asterixcool | Screenshots and scans | 30 MB | CC-BY-SA-4.0 |
 | Fine detail | [Kandinsky ImageSR 2.0](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0) by Kandinsky Lab | Generative: draws new detail; slow | 8.1 GB | MIT; its VAE Apache-2.0 |
-| Fine detail, light version | [Kandinsky ImageSR 2.0 Flash](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash) by Kandinsky Lab | The same with half the weights, for PCs with 8 GB of RAM; a little weaker on small faces and small text, and very blurry photos need New detail at 6 or more | 4.2 GB | MIT; its VAE Apache-2.0 |
+| Fine detail, light version | [Kandinsky ImageSR 2.0 Flash](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash) by Kandinsky Lab | The same with half the weights, for PCs with 8 GB of RAM; a little weaker on small faces and small text | 4.2 GB | MIT; its VAE Apache-2.0 |
 
 **Restore**
 

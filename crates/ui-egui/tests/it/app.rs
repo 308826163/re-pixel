@@ -746,7 +746,11 @@ fn fine_detail_sets_its_new_detail_by_keyboard_shows_its_time_first_and_says_its
     let typical = if cfg!(target_os = "macos") { "typical on an Apple M4" } else { "typical on an RTX 3070" };
     assert!(shown.iter().any(|t| t.starts_with("About") && t.contains(typical)), "its time before it runs: {shown:?}");
     // The strength is a named slider that the arrow keys move a level a press.
-    let level = |app: &Shared| app.borrow().as_ref().map(|a| a.engine().state().current().creativity).unwrap();
+    let level = |app: &Shared| {
+        let app = app.borrow();
+        let state = app.as_ref().unwrap().engine().state();
+        state.current().creativity_for(state.fine_detail_version)
+    };
     let before = level(&app);
     // Focused directly, as a screen reader focuses it, then the arrow key.
     let slider = fixture.by_label("New detail").expect("the strength is a slider named New detail");
@@ -764,7 +768,7 @@ fn fine_detail_sets_its_new_detail_by_keyboard_shows_its_time_first_and_says_its
 }
 
 /// With both versions of Fine detail installed, its window changes which one runs, and the choice is kept for later
-/// sessions; nothing is downloaded.
+/// sessions; nothing is downloaded. The strength moves to where the version starts.
 #[test]
 fn fine_detail_changes_to_its_other_version_in_its_window_and_keeps_it() {
     use repixel_core::{FineDetailVersion, UpscaleModel};
@@ -786,10 +790,13 @@ fn fine_detail_changes_to_its_other_version_in_its_window_and_keeps_it() {
         let control = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is there: {:?}", texts(fixture)));
         fixture.click(&control).settle();
     };
+    let strength = |fixture: &Fixture| texts(fixture).into_iter().find(|t| t.contains(" of 8")).expect("the strength is in view");
     press(&mut fixture, "Fine detail");
+    let of_the_full = strength(&fixture);
     press(&mut fixture, "Change Version\u{2026}");
     press(&mut fixture, "Light");
     press(&mut fixture, "Use This Version");
+    assert_ne!(strength(&fixture), of_the_full, "each version has its own until one is chosen");
     let now = app.borrow();
     let now = now.as_ref().unwrap();
     assert_eq!(now.engine().state().fine_detail_version, FineDetailVersion::Light);

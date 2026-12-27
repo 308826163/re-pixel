@@ -278,7 +278,7 @@ impl Engine {
                 if level > repixel_core::MAX_CREATIVITY {
                     return Err(repixel_core::CoreError::InvalidCreativity(level).into());
                 }
-                Ok(self.change(|s| s.creativity = level))
+                Ok(self.change(|s| s.creativity = Some(level)))
             }
             Command::EnhanceEstimate => self.estimate(),
             Command::EnhanceSetDenoise { amount } => {
@@ -928,7 +928,7 @@ impl Engine {
         let model = self.state.runs(settings.model);
         let (path, request, detail) = (image.path.clone(), settings.scale, settings.detail);
         let (sharpen, denoise, repair) = (settings.sharpen_fraction(), settings.denoise_fraction(), settings.compression_fraction());
-        let creativity = settings.creativity_level();
+        let creativity = settings.creativity_level(model);
         let task = Task::Enhance(EnhanceTask {
             path,
             request,
@@ -2082,6 +2082,29 @@ mod tests {
             assert!(result.creativity.is_some(), "either version's result says its detail was drawn");
             assert_eq!(e.state().current().model, UpscaleModel::FineDetail);
         }
+    }
+
+    #[test]
+    fn the_light_version_starts_at_more_new_detail_and_a_level_chosen_holds_for_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = Engine::new(
+            Services::standard(None)
+                .with_upscaler_for(UpscaleModel::FineDetail, Nearest::new(4))
+                .with_upscaler_for(UpscaleModel::FineDetailLight, Nearest::new(4)),
+        );
+        e.execute(Command::FileOpen { paths: vec![real_png(dir.path(), "x", 16, 12)] }).unwrap();
+        e.execute(Command::EnhanceSetModel { model: UpscaleModel::FineDetail }).unwrap();
+        let ran_at = |e: &mut Engine, version| {
+            e.execute(Command::ModelsSetFineDetailVersion { version }).unwrap();
+            let job = started(e.execute(Command::EnhanceRun { id: None, save: None }));
+            assert_eq!(e.wait(job, WAIT).map(|j| j.state.clone()), Some(JobState::Finished));
+            e.state().selected_image().and_then(|i| i.result.as_ref()?.creativity).unwrap()
+        };
+        let (full, light) = (ran_at(&mut e, FineDetailVersion::Full), ran_at(&mut e, FineDetailVersion::Light));
+        assert!(light > full, "not chosen, each runs at its own: {full} and {light}");
+        assert_eq!(ran_at(&mut e, FineDetailVersion::Full), full, "back at its own");
+        e.execute(Command::EnhanceSetCreativity { level: 1 }).unwrap();
+        assert_eq!((ran_at(&mut e, FineDetailVersion::Full), ran_at(&mut e, FineDetailVersion::Light)), (1, 1), "chosen");
     }
 
     /// A stand-in face model: one face in the middle of any picture, restored as a white square.
